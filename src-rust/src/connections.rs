@@ -2,16 +2,14 @@
 //! connection never commits the draft. Setting writes are compare-and-swap.
 use crate::{
     accounts::{self, Account, LoginManager},
-    endpoint::Target,
     engine::Runtime,
     model::signature,
-    providers,
+    providers::{self, execution},
     settings::{self, Keys, Prefs, Vessel},
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -20,7 +18,6 @@ pub struct Connections {
     login: LoginManager,
     vault: bool,
     status_cache: Mutex<Option<(String, Instant, Value)>>,
-    codex_models_cache: Mutex<HashMap<String, (Instant, Vec<String>)>>,
 }
 impl Connections {
     pub fn new(vault: bool) -> Self {
@@ -28,7 +25,6 @@ impl Connections {
             login: LoginManager::default(),
             vault,
             status_cache: Mutex::new(None),
-            codex_models_cache: Mutex::new(HashMap::new()),
         }
     }
     fn invalidate_caches(&self) {
@@ -38,9 +34,7 @@ impl Connections {
         if let Ok(mut c) = self.status_cache.lock() {
             *c = None;
         }
-        if let Ok(mut c) = self.codex_models_cache.lock() {
-            c.clear();
-        }
+        execution::forget_models();
     }
     fn keys(&self, rt: &Runtime, p: &Prefs) -> Result<Keys> {
         let k = rt.secrets();
@@ -233,41 +227,14 @@ impl Connections {
             "test_provider" | "list_models" => {
                 let _guard = rt.session()?;
                 let p = self.draft(rt, &data)?;
-                if p.vessel != Vessel::Local {
+                if !execution::of(p.vessel).on_device() {
                     rt.preferences().require_network()?
                 }
                 let k = self.keys(rt, &p)?;
                 if op == "list_models" {
-                    let models = match p.vessel {
-                        Vessel::Codex => {
-                            let force = data["refresh"] == true;
-                            let cached = if !force {
-                                self.codex_models_cache.lock().ok().and_then(|c| {
-                                    c.get(&p.codex_profile)
-                                        .filter(|(at, _)| at.elapsed() < Duration::from_secs(180))
-                                        .map(|(_, list)| list.clone())
-                                })
-                            } else {
-                                None
-                            };
-                            if let Some(list) = cached {
-                                list
-                            } else {
-                                let list = Account::from_prefs("codex", &p)?.models(&k).await?;
-                                if let Ok(mut c) = self.codex_models_cache.lock() {
-                                    c.insert(
-                                        p.codex_profile.clone(),
-                                        (Instant::now(), list.clone()),
-                                    );
-                                }
-                                list
-                            }
-                        }
-                        Vessel::Local | Vessel::Compatible | Vessel::Openai | Vessel::Anthropic => {
-                            Target::new(&p, &k)?.models(&rt.http, &k).await?
-                        }
-                        _ => bail!("This provider uses its own model list"),
-                    };
+                    let models = execution::of(p.vessel)
+                        .models(&rt.http, &k, &p, data["refresh"] == true)
+                        .await?;
                     return Ok(json!({"models":models,"provider":p.vessel}));
                 }
                 let time = Instant::now();

@@ -5,7 +5,7 @@ use crate::{
     platform::{self, DesktopDriver},
     providers,
     research::Research,
-    settings::{http, Keys, Prefs, Vessel},
+    settings::{http, Keys, Prefs},
     store::Store,
     workflow::{self, PlanningContext, Workflow, WorkflowStep},
 };
@@ -1420,24 +1420,9 @@ impl Runtime {
         let k = self.secrets();
         // What the chosen execution model still needs, in plain words, or
         // nothing. The bar shows this instead of "Ready" on a fresh install.
-        let needs = match p.vessel {
-            Vessel::Gemini | Vessel::Carbon if !k.present("google") => {
-                "Add a Google API key, or choose another model in Connections"
-            }
-            Vessel::Openai if !k.present("openai") => {
-                "Add an OpenAI API key, or choose another model in Connections"
-            }
-            Vessel::Anthropic if !k.present("anthropic") => {
-                "Add an Anthropic API key, or choose another model in Connections"
-            }
-            Vessel::Codex if providers::executable("codex").is_none() => {
-                "Install the Codex command line tool, or choose another model in Connections"
-            }
-            Vessel::Claude if !p.claude_use_token && providers::executable("claude").is_none() => {
-                "Install Claude Code, or choose another model in Connections"
-            }
-            _ => "",
-        };
+        let needs = providers::execution::of(p.vessel)
+            .needs(&p, &k)
+            .unwrap_or("");
         json!({"prefs":p,"executor":p.executor(),"settings_id":signature(&p),"keys":k.status(),"sources":k.sources(),"router_key":k.present("openrouter"),"mode":*self.mode.lock().unwrap(),"state":self.lock.state(),
                "permissions":self.device.permissions(),"cost":self.store.today().unwrap_or_default(),"claude_token":k.present("claude"),"needs":needs})
     }

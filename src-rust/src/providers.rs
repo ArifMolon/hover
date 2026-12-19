@@ -22,6 +22,16 @@ use tokio::{
     time::timeout,
 };
 
+mod anthropic;
+mod claude;
+mod codex;
+mod compatible;
+pub(crate) mod execution;
+mod gemini;
+mod local;
+mod openai;
+pub use gemini::GeminiModel;
+
 type ExecCache = HashMap<(String, u64), (Option<PathBuf>, Instant)>;
 static EXEC_CACHE: LazyLock<RwLock<ExecCache>> = LazyLock::new(|| RwLock::new(HashMap::new()));
 
@@ -397,50 +407,16 @@ async fn executor_reply(
     image: Option<&str>,
     structured: bool,
 ) -> Result<String> {
-    let output = match p.vessel {
-        Vessel::Codex => subscription("codex", k, p, text, image).await?,
-        Vessel::Claude => subscription("claude", k, p, text, image).await?,
-        Vessel::Gemini | Vessel::Carbon => {
-            let model = if p.vessel == Vessel::Carbon {
-                "gemini-4-carbon"
-            } else {
-                "gemini-4-neon"
-            };
-            let mut parts = vec![json!({"text":text})];
-            if let Some(jpeg) = image {
-                parts.push(json!({"inlineData":{"mimeType":"image/jpeg","data":jpeg}}))
-            }
-            let mut config = json!({"thinkingConfig":{"thinkingLevel":"LOW"}});
-            if structured {
-                config["responseMimeType"] = json!("application/json")
-            }
-            let v = request(
-                http.post(format!("{}/models/{model}:generateContent", base()))
-                    .header("x-goog-api-key", k.need("google")?)
-                    .json(&json!({"contents":[{"parts":parts}],"generationConfig":config})),
-                model,
-            )
-            .await?;
-            let candidate = &v["candidates"][0];
-            ensure!(
-                candidate["finishReason"].is_null() || candidate["finishReason"] == "STOP",
-                "The model stopped before answering"
-            );
-            candidate["content"]["parts"]
-                .as_array()
-                .context("No model response")?
-                .iter()
-                .filter(|s| s["thought"] != true)
-                .filter_map(|s| s["text"].as_str())
-                .collect()
-        }
-        Vessel::Local | Vessel::Compatible | Vessel::Openai | Vessel::Anthropic => {
-            crate::endpoint::Target::new(p, k)?
-                .generate(http, text, image, structured)
-                .await?
-        }
-    };
-    Ok(output)
+    execution::of(p.vessel)
+        .generate(execution::Call {
+            http,
+            k,
+            p,
+            text,
+            image,
+            structured,
+        })
+        .await
 }
 pub fn object(result: &str) -> Result<Value> {
     let r = result
