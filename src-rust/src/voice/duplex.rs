@@ -16,21 +16,7 @@ pub(super) struct Interaction {
 }
 
 fn configuration(voice: &str) -> Value {
-    let functions: Vec<_> = (0..tools::TOOLS.len())
-        .map(|index| {
-            let mut tool = tools::gemini_function(index);
-            tool["type"] = json!("function");
-            tool["parameters"]["type"] = json!("object");
-            for prop in tool["parameters"]["properties"]
-                .as_object_mut()
-                .unwrap()
-                .values_mut()
-            {
-                prop["type"] = json!("string")
-            }
-            tool
-        })
-        .collect();
+    let functions = tools::duplex(tools::CATALOGUE);
     json!({
         "model": "gemini-live-duplex-1",
         "store": false,
