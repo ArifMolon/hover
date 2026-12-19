@@ -1,14 +1,30 @@
 import { notices } from './notices.mjs'
 import { illustrations } from './illustrations.mjs'
+import { DEFAULT_PACK, loadPack, packArt } from '../packs/load.mjs'
 import { build, transform } from 'esbuild'
 import { mkdir, copyFile, readFile, writeFile, readdir, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
-const isolated = process.argv[2] === '--stage'
-if (process.argv.length !== (isolated ? 4 : 2))
-  throw new Error('Use build.mjs [--stage <empty parent directory>]')
-const dist = isolated ? resolve(process.argv[3], 'dist') : resolve('dist')
+const args = process.argv.slice(2)
+const flag = args.indexOf('--pack')
+const pack = await loadPack(flag < 0 ? DEFAULT_PACK : args.splice(flag, 2)[1])
+const isolated = args[0] === '--stage'
+if (args.length !== (isolated ? 2 : 0))
+  throw new Error('Use build.mjs [--stage <empty parent directory>] [--pack <name>]')
+const dist = isolated ? resolve(args[1], 'dist') : resolve('dist')
+// Sources say Hover. Other packs rename it on the way out, except for the
+// Downloads folder, whose name comes from the Rust core.
+const rename = (text) => text.replace(/(?<!Downloads · )\bHover\b/g, pack.productName)
+const branding = {
+  name: 'pack-brand',
+  setup(builder) {
+    builder.onLoad({ filter: /[\\/]public[\\/][^\\/]+\.js$/ }, async ({ path }) => ({
+      contents: rename(await readFile(path, 'utf8')),
+      loader: 'js',
+    }))
+  },
+}
 // Each installer owns a fresh destination. Never prune chunks while another target is compiling.
 await mkdir(dist, { recursive: !isolated })
 const icons =
@@ -41,7 +57,7 @@ for (const name of icons) {
   const missing = [...used].filter((name) => !(name in collection)).sort()
   if (missing.length) throw new Error('Icons used by the interface but missing from the sprite: ' + missing.join(', '))
 }
-const svg = await readFile('scripts/brand.svg', 'utf8')
+const svg = pack.icon ? await packArt(pack) : await readFile('scripts/brand.svg', 'utf8')
 const entries = Object.entries(collection)
   .map(
     ([name, s]) =>
@@ -52,7 +68,7 @@ const entries = Object.entries(collection)
       '</symbol>',
   )
   .join('')
-const html = (await readFile('public/index.html', 'utf8')).replace(
+const html = rename(await readFile('public/index.html', 'utf8')).replace(
   '<body>',
   '<body><svg class="symbols" aria-hidden="true" width="0" height="0">' + entries + '</svg>',
 )
@@ -91,7 +107,7 @@ for (const name of ['input-worklet.js', 'studio-input.js']) {
 }
 const bundle = await build({
   metafile: true,
-  plugins: [notices()],
+  plugins: [notices(), ...(pack.productName === 'Hover' ? [] : [branding])],
   entryPoints: { app: 'public/app.js' },
   outdir: dist,
   bundle: true,
