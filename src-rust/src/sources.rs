@@ -157,9 +157,14 @@ impl Sources {
 }
 
 /// The sources this process found. Discovery runs once, on first use.
+/// Unit tests see none, so no test depends on what this computer has.
 pub fn installed() -> &'static Sources {
     static SOURCES: OnceLock<Sources> = OnceLock::new();
-    SOURCES.get_or_init(Sources::discover)
+    SOURCES.get_or_init(if cfg!(test) {
+        Sources::none
+    } else {
+        Sources::discover
+    })
 }
 
 fn identifier(name: &str) -> bool {

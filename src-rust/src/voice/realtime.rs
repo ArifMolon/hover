@@ -79,7 +79,7 @@ fn speak() -> String {
     ), crate::tools::realtime_listed(crate::tools::CATALOGUE))
 }
 fn configuration(voice: &str) -> Result<Value> {
-    let tools = crate::tools::realtime(crate::tools::CATALOGUE);
+    let tools = crate::tools::realtime_with(crate::tools::CATALOGUE, crate::sources::installed());
     let mut session = json!({
         "type":"realtime","instructions":speak(),"tools":tools,
         "audio":{
@@ -150,10 +150,12 @@ async fn handshake(keys: &Keys, voice: &str) -> Result<Socket> {
                 ensure!(
                     audio["input"]["format"]["rate"] == 16000
                         && audio["output"]["format"]["rate"] == 24000
-                        && frame["session"]["tools"]
-                            .as_array()
-                            .is_some_and(|v| v.len()
-                                == crate::tools::realtime(crate::tools::CATALOGUE).len()),
+                        && frame["session"]["tools"].as_array().is_some_and(|v| v.len()
+                            == crate::tools::realtime_with(
+                                crate::tools::CATALOGUE,
+                                crate::sources::installed()
+                            )
+                            .len()),
                     "Fish Realtime did not confirm audio and tools"
                 );
                 ensure!(

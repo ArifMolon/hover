@@ -222,7 +222,8 @@ fn setup(name: &str, locale: &str, which: Speech, resume: Option<&str>) -> Value
     } else {
         "models/gemini-live-1"
     };
-    let declarations = crate::tools::gemini_live(crate::tools::CATALOGUE);
+    let declarations =
+        crate::tools::gemini_live_with(crate::tools::CATALOGUE, crate::sources::installed());
     let mut payload = json!({"setup":{
         "model":model,"generationConfig":{"responseModalities":["AUDIO"],"thinkingConfig":{"thinkingLevel":"MINIMAL"},
             "speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":name}}}},
