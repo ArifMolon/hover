@@ -1068,6 +1068,44 @@ mod tests {
         tools.iter().map(|t| t["name"].as_str().unwrap()).collect()
     }
 
+    /// Every rendered format, byte for byte, so a change to a description,
+    /// a limit, a hint or the order of a list fails here. After a change
+    /// you mean, rerun with UPDATE_GOLDEN=1 and read the fixture's diff.
+    #[test]
+    fn the_rendered_formats_match_the_golden_file() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/tool-catalogue.json"
+        );
+        let mcp_lists: Vec<Value> = [(false, false), (true, false), (false, true), (true, true)]
+            .into_iter()
+            .map(|(desktop, research)| {
+                let tools = mcp(CATALOGUE, Access { desktop, research });
+                json!({"desktop": desktop, "research": research, "tools": tools})
+            })
+            .collect();
+        let rendered = json!({
+            "gemini_live": gemini_live(CATALOGUE),
+            "duplex": duplex(CATALOGUE),
+            "fish": fish(CATALOGUE),
+            "realtime": realtime(CATALOGUE),
+            "mcp": mcp_lists,
+            "listed": [
+                listed(CATALOGUE, Reach::Voice, false),
+                listed(CATALOGUE, Reach::Voice, true),
+                listed(CATALOGUE, Reach::Native, false),
+                listed(CATALOGUE, Reach::Native, true),
+            ],
+            "realtime_listed": realtime_listed(CATALOGUE),
+        });
+        let text = serde_json::to_string_pretty(&rendered).unwrap() + "\n";
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            std::fs::write(path, &text).unwrap();
+        }
+        let want = std::fs::read_to_string(path).expect("golden file; run with UPDATE_GOLDEN=1");
+        assert_eq!(want, text, "rendered tool formats changed");
+    }
+
     #[test]
     fn a_new_record_appears_in_every_rendered_format() {
         let mut catalogue = CATALOGUE.to_vec();
