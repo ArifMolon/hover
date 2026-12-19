@@ -1594,6 +1594,34 @@ impl Desktop {
         Ok(json!({"ok":true}))
     }
 }
+/// Whether an op holds a session while it runs. `Some(true)`: it also needs
+/// the network before it is dispatched.
+fn session_need(op: &str) -> Option<bool> {
+    match op {
+        "studio" | "workspace" | "agent_verify" => Some(true),
+        "research" | "propose_code" | "memory" => Some(false),
+        _ => None,
+    }
+}
+
+/// Ops that run under `Runtime::interruptible`.
+fn interruptible(op: &str) -> bool {
+    matches!(
+        op,
+        "research"
+            | "studio"
+            | "propose_code"
+            | "test_provider"
+            | "memory"
+            | "list_models"
+            | "list_voices"
+            | "list_fish_voices"
+            | "login"
+            | "auth_status"
+            | "agent_verify"
+    )
+}
+
 #[tauri::command]
 async fn control(
     window: WebviewWindow,
@@ -1606,10 +1634,10 @@ async fn control(
     if !matches!(window.label(), "widget" | "confirm" | "console" | "overlay") {
         return Err("This window has no local controls".into());
     }
-    let _session = match op.as_str() {
-        "research" | "studio" | "propose_code" | "memory" | "workspace" | "agent_verify" => {
+    let _session = match session_need(&op) {
+        Some(network) => {
             let session = state.rt.session().map_err(|e| e.to_string())?;
-            if matches!(op.as_str(), "studio" | "workspace" | "agent_verify") {
+            if network {
                 state
                     .rt
                     .preferences()
@@ -1618,23 +1646,10 @@ async fn control(
             }
             Some(session)
         }
-        _ => None,
+        None => None,
     };
     let task = state.handle(window.app_handle(), window.label(), &op, data);
-    let result = if matches!(
-        op.as_str(),
-        "research"
-            | "studio"
-            | "propose_code"
-            | "test_provider"
-            | "memory"
-            | "list_models"
-            | "list_voices"
-            | "list_fish_voices"
-            | "login"
-            | "auth_status"
-            | "agent_verify"
-    ) {
+    let result = if interruptible(&op) {
         state.rt.interruptible(task).await
     } else {
         task.await
@@ -2120,5 +2135,278 @@ mod profile_tests {
         assert!(super::profile_lock(first.path()).is_ok());
         assert!(super::profile_lock(first.path()).is_err());
         assert!(super::profile_lock(second.path()).is_ok());
+    }
+}
+
+/// Characterization of the `control` op dispatch. The real dispatch needs a
+/// `Wry` app handle, which a test cannot build, so window access is read from
+/// the source of `Desktop::handle`, in arm order.
+#[cfg(test)]
+mod control_table {
+    use super::{interruptible, session_need};
+    use std::collections::BTreeMap;
+
+    /// `op | windows | flags`. `widget(no-draft)`: only without `data.draft`.
+    const EXPECTED: &str = "
+        ack | console widget |
+        agent_setup | console |
+        agent_verify | console | session network interruptible
+        auth_status | console | interruptible
+        bridge | console |
+        cancel_preview | console |
+        card | confirm |
+        change_fish_voice | console |
+        chat_index | console widget |
+        clear | console |
+        clear_chat | console widget |
+        client_command | console |
+        conversation | console widget |
+        datasets | console |
+        direct_permission | widget | macos
+        direct_pull | widget | macos
+        direct_start | widget | macos
+        dismiss_intro | widget |
+        enable_screen | console widget |
+        export | console |
+        focus_command | widget |
+        forget | console |
+        forget_datasets | console |
+        hide | console widget |
+        history | console |
+        key | console |
+        list_fish_voices | console | interruptible
+        list_models | console widget(no-draft) | interruptible
+        list_voices | console | interruptible
+        login | console | interruptible
+        login_control | console |
+        login_state | console |
+        memory | console | session interruptible
+        mode | console widget |
+        move_widget | widget |
+        new_chat | console widget |
+        open_asset | console widget |
+        open_chat_link | console widget |
+        permission | console widget |
+        prefs | console |
+        preview_voice | console |
+        propose_code | console | session interruptible
+        quit | console |
+        reload_keys | console |
+        research | console | session interruptible
+        resize_widget | widget |
+        resume | console widget |
+        reveal_app | console widget | macos
+        review | confirm |
+        run | console widget |
+        select_model | console widget |
+        set_fish_voice | widget |
+        setup_guide | console |
+        show | console widget |
+        smoke_ready | console widget |
+        snapshot | console widget |
+        stop | console widget |
+        studio | console | session network interruptible
+        switch_chat | console widget |
+        test_provider | console | interruptible
+        ui_ack | console |
+        voice_close | widget |
+        voice_input | widget |
+        voice_interrupt | console |
+        voice_meter | widget |
+        voice_minimize | console |
+        voice_mute | console |
+        voice_offer | widget |
+        voice_open | widget |
+        voice_stream | widget |
+        voice_toggle | console |
+        voice_tool | widget |
+        voice_transcript | widget |
+        voice_workspace | console |
+        widget_size | widget |
+        workflows | console |
+        workspace | console | session network
+    ";
+
+    struct Arm {
+        /// Empty for a `_` arm.
+        ops: Vec<String>,
+        guard: String,
+        macos: bool,
+        body: String,
+    }
+
+    /// The source of `handle`, split at its two lists of arms.
+    fn source() -> (&'static str, &'static str, &'static str) {
+        let source = include_str!("shell.rs");
+        let (_, handle) = source.split_once("    async fn handle(").unwrap();
+        let (preamble, rest) = handle.split_once("return match op {\n").unwrap();
+        assert!(preamble.trim_end().ends_with("if label == \"confirm\" {"));
+        let (confirm, rest) = rest.split_once("\n            };\n        }\n").unwrap();
+        let (gate, rest) = rest.split_once("        match op {\n").unwrap();
+        let (arms, _) = rest
+            .split_once("\n        }\n        Ok(json!({\"ok\":true}))")
+            .unwrap();
+        (confirm, gate, arms)
+    }
+
+    /// Arms of a `match op`, whose patterns rustfmt puts at `indent` spaces.
+    fn arms(source: &str, indent: usize) -> Vec<Arm> {
+        let mut found: Vec<Arm> = Vec::new();
+        let mut head = String::new();
+        let mut macos = false;
+        for line in source.lines() {
+            let code = line.trim_start();
+            let at_arm = line.len() - code.len() == indent && !code.is_empty();
+            if head.is_empty() {
+                if at_arm && code.starts_with("#[") {
+                    assert_eq!(code, "#[cfg(target_os = \"macos\")]", "new arm attribute");
+                    macos = true;
+                    continue;
+                }
+                if !(at_arm && (code.starts_with('"') || code.starts_with('_'))) {
+                    assert!(
+                        !at_arm || code.starts_with("//") || code.starts_with(['}', ')']),
+                        "unreadable arm: {line}"
+                    );
+                    if let Some(arm) = found.last_mut() {
+                        arm.body.push_str(line);
+                        arm.body.push('\n');
+                    }
+                    continue;
+                }
+            }
+            head.push_str(code);
+            head.push(' ');
+            let Some((pattern, body)) = head.split_once("=>") else {
+                continue;
+            };
+            let (pattern, guard) = pattern.split_once(" if ").unwrap_or((pattern, ""));
+            let ops = if pattern.trim() == "_" {
+                Vec::new()
+            } else {
+                pattern
+                    .split('|')
+                    .map(|name| {
+                        let name = name.trim();
+                        assert!(name.len() > 2 && name.starts_with('"') && name.ends_with('"'));
+                        name.trim_matches('"').to_owned()
+                    })
+                    .collect()
+            };
+            found.push(Arm {
+                ops,
+                guard: guard.trim().to_owned(),
+                macos: std::mem::take(&mut macos),
+                body: format!("{}\n", body.trim()),
+            });
+            head.clear();
+        }
+        assert!(head.is_empty(), "unfinished arm: {head}");
+        found
+    }
+
+    fn passes(guard: &str, label: &str, draft: bool) -> bool {
+        match guard {
+            "" => true,
+            "label == \"widget\"" => label == "widget",
+            "label == \"console\"" => label == "console",
+            "label != \"console\"" => label != "console",
+            "matches!(label, \"console\" | \"widget\")"
+            | "matches!(label, \"widget\" | \"console\")" => {
+                matches!(label, "console" | "widget")
+            }
+            "label == \"widget\" && data.get(\"draft\").is_none()" => label == "widget" && !draft,
+            other => panic!("unknown arm guard, teach the test about it: {other}"),
+        }
+    }
+
+    /// The first arm that takes this call, unless it only refuses it.
+    fn reached<'a>(arms: &'a [Arm], op: &str, label: &str, draft: bool) -> Option<&'a Arm> {
+        let arm = arms.iter().find(|arm| {
+            (arm.ops.is_empty() || arm.ops.iter().any(|name| name == op))
+                && passes(&arm.guard, label, draft)
+        })?;
+        (!arm.ops.is_empty()).then_some(arm)
+    }
+
+    fn actual() -> BTreeMap<String, (String, String)> {
+        let (confirm, gate, main) = source();
+        assert!(
+            gate.contains("matches!(label, \"console\" | \"widget\"),"),
+            "the window gate of `handle` changed"
+        );
+        let (confirm, main) = (arms(confirm, 16), arms(main, 12));
+        let mut table = BTreeMap::new();
+        for op in confirm.iter().chain(&main).flat_map(|arm| &arm.ops) {
+            let mut windows = Vec::new();
+            let mut macos = Vec::new();
+            for label in ["confirm", "console", "widget", "overlay"] {
+                let list = match label {
+                    "confirm" => &confirm,
+                    "console" | "widget" => &main,
+                    // `overlay` passes `control` and is refused by the gate.
+                    _ => continue,
+                };
+                let plain = reached(list, op, label, false);
+                let drafted = reached(list, op, label, true);
+                match (plain, drafted) {
+                    (Some(_), Some(_)) => windows.push(label.to_owned()),
+                    (Some(_), None) => windows.push(format!("{label}(no-draft)")),
+                    (None, Some(_)) => windows.push(format!("{label}(draft)")),
+                    (None, None) => {}
+                }
+                macos.extend(plain.map(|arm| arm.macos));
+            }
+            let mut flags = Vec::new();
+            if let Some(network) = session_need(op) {
+                flags.push("session");
+                if network {
+                    flags.push("network");
+                }
+            }
+            if interruptible(op) {
+                flags.push("interruptible");
+            }
+            if !macos.is_empty() && macos.iter().all(|only| *only) {
+                flags.push("macos");
+            }
+            table.insert(op.clone(), (windows.join(" "), flags.join(" ")));
+        }
+        table
+    }
+
+    #[test]
+    fn every_op_keeps_its_windows_and_flags() {
+        let expected: BTreeMap<String, (String, String)> = EXPECTED
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                let mut cells = line.split('|').map(str::trim);
+                let mut cell = || cells.next().unwrap().to_owned();
+                (cell(), (cell(), cell()))
+            })
+            .collect();
+        let actual = actual();
+        for op in expected.keys().chain(actual.keys()) {
+            assert_eq!(actual.get(op), expected.get(op), "op `{op}` changed");
+        }
+    }
+
+    /// An arm that reads `label` can narrow or vary access inside its body,
+    /// which the table above cannot see.
+    #[test]
+    fn only_known_arms_read_the_window_label() {
+        let (_, _, main) = source();
+        let readers: Vec<String> = arms(main, 12)
+            .into_iter()
+            .filter(|arm| {
+                arm.body
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|word| word == "label")
+            })
+            .map(|arm| arm.ops.join(" "))
+            .collect();
+        assert_eq!(readers, ["smoke_ready", "ack", "hide", "run"]);
     }
 }
