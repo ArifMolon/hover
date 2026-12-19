@@ -1461,13 +1461,7 @@ impl Desktop {
             }
             "memory" => return rt.memory(data["save"] == true, arg(&data, "query")?).await,
             "workflows" if label == "console" => return Ok(json!(rt.store.workflows()?)),
-            "forget" => {
-                ensure!(
-                    rt.store
-                        .remove(data["id"].as_i64().context("Missing memory")?)?,
-                    "Memory not found"
-                );
-            }
+            "forget" => rt.forget_memory(&data["id"]).await?,
             "propose_code" => {
                 let p = rt.preferences();
                 ensure!(

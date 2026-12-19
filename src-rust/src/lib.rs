@@ -8,6 +8,7 @@ pub mod endpoint;
 pub mod firecrawl;
 pub mod guard;
 pub mod mcp;
+pub mod memory;
 pub mod model;
 pub mod navigation;
 pub mod platform;
