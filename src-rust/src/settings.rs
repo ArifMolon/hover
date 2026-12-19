@@ -1,4 +1,5 @@
 use crate::guard::Redactor;
+pub use crate::providers::GeminiModel;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use reqwest::{Client, RequestBuilder};
 use serde::{Deserialize, Serialize};
@@ -91,18 +92,65 @@ pub async fn request(req: RequestBuilder, provider: &str) -> Result<Value> {
     serde_json::from_slice(&body).map_err(|_| anyhow!("{provider} returned invalid JSON"))
 }
 
-#[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// The chosen execution model: a provider, and for Gemini which model it
+/// runs. Each provider lives in `providers::execution`.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "&'static str")]
 pub enum Vessel {
     Codex,
     Claude,
     Anthropic,
-    #[default]
-    Gemini,
-    Carbon,
+    Google(GeminiModel),
     Local,
     Compatible,
     Openai,
+}
+#[allow(non_upper_case_globals)]
+impl Vessel {
+    /// Names for the Gemini choices, kept for code and settings that used
+    /// them when each Gemini model was its own variant.
+    pub const Gemini: Self = Self::Google(GeminiModel::Neon);
+    pub const Carbon: Self = Self::Google(GeminiModel::Carbon);
+
+    /// The value settings files and the interface use for this choice.
+    pub fn choice(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Anthropic => "anthropic",
+            Self::Google(m) => m.choice(),
+            Self::Local => "local",
+            Self::Compatible => "compatible",
+            Self::Openai => "openai",
+        }
+    }
+}
+impl Default for Vessel {
+    fn default() -> Self {
+        Self::Gemini
+    }
+}
+impl From<Vessel> for &'static str {
+    fn from(v: Vessel) -> Self {
+        v.choice()
+    }
+}
+impl TryFrom<String> for Vessel {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        [
+            Self::Codex,
+            Self::Claude,
+            Self::Anthropic,
+            Self::Local,
+            Self::Compatible,
+            Self::Openai,
+        ]
+        .into_iter()
+        .chain(GeminiModel::ALL.map(Self::Google))
+        .find(|v| v.choice() == s)
+        .ok_or_else(|| format!("unknown execution model `{s}`"))
+    }
 }
 #[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -343,27 +391,9 @@ impl Default for Prefs {
     }
 }
 impl Prefs {
+    /// The label of the active execution model.
     pub fn executor(&self) -> String {
-        let (name, model) = match self.vessel {
-            Vessel::Gemini => return "Gemini 4 Neon · Google API".into(),
-            Vessel::Carbon => return "Gemini 4 Carbon · Google API".into(),
-            Vessel::Claude => ("Claude CLI", &self.claude_model),
-            Vessel::Codex => {
-                if let Some((model, tier)) = self.codex_preset.model_and_tier() {
-                    return format!("{model} · {tier} · Codex CLI");
-                }
-                ("Codex CLI", &self.codex_model)
-            }
-            Vessel::Openai => ("OpenAI API", &self.openai_model),
-            Vessel::Anthropic => ("Anthropic API", &self.anthropic_model),
-            Vessel::Local => ("Local", &self.local_model),
-            Vessel::Compatible => ("Compatible API", &self.compatible_model),
-        };
-        if model.is_empty() {
-            name.into()
-        } else {
-            format!("{model} · {name}")
-        }
+        crate::providers::execution::of(self.vessel).label(self)
     }
     pub fn require_network(&self) -> Result<()> {
         ensure!(
@@ -738,6 +768,18 @@ impl Keys {
             redactor: Redactor::new(hidden),
         }
     }
+    /// Keys for the named services, each with a placeholder value.
+    #[cfg(test)]
+    pub(crate) fn fixture(names: &[&str]) -> Self {
+        let values = names
+            .iter()
+            .map(|n| (n.to_string(), format!("test-{n}")))
+            .collect();
+        Self {
+            values: Arc::new(values),
+            ..Default::default()
+        }
+    }
     pub fn present(&self, name: &str) -> bool {
         self.values.contains_key(name)
     }
@@ -1046,7 +1088,10 @@ mod tests {
             assert_eq!(serde_json::to_value(v).unwrap(), name);
         }
         for name in ["duplex", "neon", "gemini-4-carbon", "", "Gemini"] {
-            assert!(serde_json::from_value::<Vessel>(name.into()).is_err(), "{name}");
+            assert!(
+                serde_json::from_value::<Vessel>(name.into()).is_err(),
+                "{name}"
+            );
         }
         assert_eq!(Vessel::default(), Vessel::Gemini);
     }
