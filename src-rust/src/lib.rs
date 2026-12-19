@@ -21,6 +21,7 @@ pub mod fish;
 #[cfg(feature = "desktop")]
 pub mod shell;
 pub mod store;
+pub mod sources;
 pub mod tools;
 pub mod trace;
 pub mod utterance;
