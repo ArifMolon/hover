@@ -11,6 +11,7 @@
 //!
 //! Only native voice sessions (Gemini Live and Fish Realtime) see source
 //! tools. Duplex, the Fish agent and the MCP server keep the catalogue only.
+pub mod orca;
 use crate::{guard, guard::Redactor, model::short};
 use anyhow::{ensure, Context, Result};
 use futures_util::future::BoxFuture;
@@ -107,7 +108,11 @@ impl Sources {
     /// executable is found. No approver is wired yet, so irreversible
     /// tools stay hidden.
     pub fn discover() -> Self {
-        Self::new(vec![], None)
+        let list: Vec<Box<dyn Source>> = orca::Orca::discover()
+            .into_iter()
+            .map(|o| Box::new(o) as Box<dyn Source>)
+            .collect();
+        Self::new(list, None)
     }
     /// The tools a native voice session sees.
     pub fn tools(&self) -> impl Iterator<Item = &SourceTool> {
