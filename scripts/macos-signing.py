@@ -6,6 +6,7 @@ settings or privacy permissions are written. The cached pin is public data.
 """
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -16,9 +17,8 @@ import subprocess
 import sys
 import tempfile
 
-BUNDLE = "app.reflexdesk.desktop"
-COMMON_NAME = "Hover Local Development (" + BUNDLE + ")"
-PIN = Path.home() / "Library/Application Support/Hover Signing/identity.sha1"
+DEFAULT_PACK = "hover"
+PACKS = Path(__file__).resolve().parent.parent / "packs"
 SECURITY = "/usr/bin/security"
 OPENSSL = "/usr/bin/openssl"
 CODESIGN = "/usr/bin/codesign"
@@ -27,6 +27,20 @@ CODESIGN = "/usr/bin/codesign"
 def require(ok, message):
     if not ok:
         raise SystemExit(message)
+
+
+def configure(pack):
+    """Each pack has its own bundle identifier, key name and public pin."""
+    global PACK, NAME, BUNDLE, COMMON_NAME, PIN
+    manifest = PACKS / pack / "pack.json"
+    require(re.fullmatch("[a-z0-9-]+", pack) and manifest.is_file(), f"Unknown pack {pack}")
+    data = json.loads(manifest.read_text())
+    PACK, NAME, BUNDLE = pack, data["productName"], data["identifier"]
+    COMMON_NAME = f"{NAME} Local Development ({BUNDLE})"
+    PIN = Path.home() / f"Library/Application Support/{NAME} Signing/identity.sha1"
+
+
+configure(DEFAULT_PACK)
 
 
 def run(*args, data=None, pass_fds=()):
@@ -46,15 +60,16 @@ def select():
     preferred = os.getenv("HOVER_SIGN_IDENTITY")
     if preferred:
         if preferred == "-":
-            require(not PIN.exists(), "Refusing ad hoc signing on a Mac configured for stable Hover builds.")
+            require(not PIN.exists(), f"Refusing ad hoc signing on a Mac configured for stable {NAME} builds.")
             return "-"
         require(re.fullmatch("[0-9a-fA-F]{40}", preferred) and preferred.upper() in identities(True),
                 "HOVER_SIGN_IDENTITY must name a valid signing identity.")
         return preferred.upper()
-    require(PIN.is_file(), "Run python3 scripts/macos-signing.py init once or set HOVER_SIGN_IDENTITY.")
+    flag = "" if PACK == DEFAULT_PACK else f"--pack {PACK} "
+    require(PIN.is_file(), f"Run python3 scripts/macos-signing.py {flag}init once or set HOVER_SIGN_IDENTITY.")
     fp = PIN.read_text().strip().upper()
     require(re.fullmatch("[A-F0-9]{40}", fp) and identities().get(fp) == COMMON_NAME,
-            "The pinned Hover key is unavailable. Unlock or restore the login keychain. The app was not replaced.")
+            f"The pinned {NAME} key is unavailable. Unlock or restore the login keychain. The app was not replaced.")
     return fp
 
 
@@ -107,10 +122,10 @@ def initialize():
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         if PIN.exists():
             select()
-            print("The original Hover signing identity is still available.")
+            print(f"The original {NAME} signing identity is still available.")
             return
         entries = [fp for fp, name in identities().items() if name == COMMON_NAME]
-        require(len(entries) <= 1, "Multiple Hover identities exist. Restore the original public pin.")
+        require(len(entries) <= 1, f"Multiple {NAME} identities exist. Restore the original public pin.")
         if entries:
             fp = entries[0]
         else:
@@ -121,7 +136,7 @@ def initialize():
             fp = provision(login[0])
         with PIN.open("x") as pin:
             pin.write(fp + "\n")
-        print("Pinned the Hover local signing identity. No system trust or privacy settings changed.")
+        print(f"Pinned the {NAME} local signing identity. No system trust or privacy settings changed.")
 
 
 def requirement(app):
@@ -145,18 +160,21 @@ def verify_update(previous, candidate, signer):
         require("cdhash" not in new and "identifier " in new and BUNDLE in new
                 and re.fullmatch("[A-Fa-f0-9]{40}", signer)
                 and matches(candidate, f'identifier "{BUNDLE}" and certificate leaf = H"{signer}"'),
-                "The new Hover app lacks the expected stable signing identity.")
+                f"The new {NAME} app lacks the expected stable signing identity.")
     if previous.exists():
         old, was_ad_hoc = requirement(previous)
         if not was_ad_hoc:
             require(signer != "-" and matches(candidate, old) and matches(previous, new),
-                    "This update would change Hover's signing identity. Keeping the installed app.")
+                    f"This update would change {NAME}'s signing identity. Keeping the installed app.")
         elif signer != "-":
             print("Migrating from an ad hoc build. macOS may require one new approval.")
 
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if args[:1] == ["--pack"] and len(args) > 1:
+        configure(args[1])
+        args = args[2:]
     if args == ["init"]:
         require(not os.getenv("HOVER_SIGN_IDENTITY"), "Remove the signing override before initializing a local identity.")
         initialize()
@@ -165,4 +183,4 @@ if __name__ == "__main__":
     elif len(args) == 4 and args[0] == "check":
         verify_update(Path(args[1]), Path(args[2]), args[3])
     else:
-        raise SystemExit("Usage: macos-signing.py init | select | check OLD NEW SIGNER")
+        raise SystemExit("Usage: macos-signing.py [--pack NAME] init | select | check OLD NEW SIGNER")
