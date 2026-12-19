@@ -1018,6 +1018,204 @@ fn spoken_result(mut value: Value, redactor: &crate::guard::Redactor) -> Value {
 mod tests {
     use super::*;
 
+    fn idle<'a>(_: &'a Runtime, _: Request<'a>) -> BoxFuture<'a, Result<Value>> {
+        Box::pin(async { Ok(Value::Null) })
+    }
+    fn mcp_idle(_: &Runtime, _: McpRequest) -> BoxFuture<'_, Result<Value>> {
+        Box::pin(async { Ok(Value::Null) })
+    }
+    const PLANT: &[Param] = &[need("plant", Kind::Request)];
+    fn record(name: &'static str, reach: Reach, gate: Gate) -> Tool {
+        Tool {
+            name,
+            irreversible: false,
+            voice: Some(Voice {
+                reach,
+                description: "Water the plants.",
+                params: PLANT,
+                run: idle,
+                summary: Summary::Spoken,
+                listed: Some(Listing {
+                    rank: 9,
+                    clause: "to water a plant",
+                }),
+                realtime: Realtime {
+                    name: Some("water"),
+                    listed: Some(Listing {
+                        rank: 9,
+                        clause: "for plants",
+                    }),
+                    ..Realtime::NONE
+                },
+            }),
+            mcp: Some(Mcp {
+                gate,
+                title: "Water",
+                description: "Water the plants.",
+                params: PLANT,
+                hints: Hints {
+                    read_only: false,
+                    destructive: Some(false),
+                    idempotent: Some(true),
+                    open_world: false,
+                },
+                run: mcp_idle,
+                summary: Ok,
+            }),
+        }
+    }
+    fn names(tools: &[Value]) -> Vec<&str> {
+        tools.iter().map(|t| t["name"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_new_record_appears_in_every_rendered_format() {
+        let mut catalogue = CATALOGUE.to_vec();
+        catalogue.push(record("water_plants", Reach::Voice, Gate::Always));
+        let all = Access {
+            desktop: true,
+            research: true,
+        };
+        assert!(names(&gemini_live(&catalogue)).contains(&"water_plants"));
+        assert!(names(&duplex(&catalogue)).contains(&"water_plants"));
+        assert!(names(&fish(&catalogue)).contains(&"water_plants"));
+        assert!(names(&realtime(&catalogue)).contains(&"water"));
+        assert!(names(&mcp(&catalogue, all)).contains(&"water_plants"));
+        assert!(listed(&catalogue, Reach::Voice, true)
+            .ends_with(", and water_plants to water a plant."));
+        assert!(realtime_listed(&catalogue).ends_with(", and water for plants."));
+        // Each format grows by exactly the one record.
+        assert_eq!(
+            gemini_live(&catalogue).len(),
+            gemini_live(CATALOGUE).len() + 1
+        );
+        assert_eq!(duplex(&catalogue).len(), duplex(CATALOGUE).len() + 1);
+        assert_eq!(fish(&catalogue).len(), fish(CATALOGUE).len() + 1);
+        assert_eq!(realtime(&catalogue).len(), realtime(CATALOGUE).len() + 1);
+        assert_eq!(mcp(&catalogue, all).len(), mcp(CATALOGUE, all).len() + 1);
+    }
+
+    #[test]
+    fn a_record_reaches_only_the_callers_it_names() {
+        let mut catalogue = CATALOGUE.to_vec();
+        catalogue.push(record("water_plants", Reach::Native, Gate::Desktop));
+        assert!(names(&gemini_live(&catalogue)).contains(&"water_plants"));
+        assert!(names(&realtime(&catalogue)).contains(&"water"));
+        assert!(!names(&duplex(&catalogue)).contains(&"water_plants"));
+        assert!(!names(&fish(&catalogue)).contains(&"water_plants"));
+        assert!(listed(&catalogue, Reach::Native, false).contains("water_plants to water a plant"));
+        assert!(!listed(&catalogue, Reach::Voice, true).contains("water_plants"));
+        let closed = Access {
+            desktop: false,
+            research: true,
+        };
+        assert!(!names(&mcp(&catalogue, closed)).contains(&"water_plants"));
+        let open = Access {
+            desktop: true,
+            research: false,
+        };
+        assert!(names(&mcp(&catalogue, open)).contains(&"water_plants"));
+    }
+
+    #[test]
+    fn the_permission_line_is_unchanged() {
+        let voice: Vec<_> = voices(CATALOGUE)
+            .map(|(t, v)| (t.name, v.reach, v.summary))
+            .collect();
+        assert_eq!(
+            voice,
+            [
+                ("run_desktop_task", Reach::Voice, Summary::Spoken),
+                ("research_with_firecrawl", Reach::Voice, Summary::Spoken),
+                ("inspect_screen", Reach::Voice, Summary::Spoken),
+                ("recall_memory", Reach::Voice, Summary::Spoken),
+                ("save_memory", Reach::Voice, Summary::Spoken),
+                ("pause_or_stop_agent", Reach::Voice, Summary::Spoken),
+                ("generate_image", Reach::Native, Summary::Raw),
+                ("control_app_ui", Reach::Native, Summary::Raw),
+                ("control_studio", Reach::Native, Summary::Raw),
+            ]
+        );
+        let gates: Vec<_> = CATALOGUE
+            .iter()
+            .filter_map(|t| Some((t.name, t.mcp?.gate)))
+            .collect();
+        assert_eq!(
+            gates,
+            [
+                ("status", Gate::Always),
+                ("stop", Gate::Always),
+                ("run_desktop_task", Gate::Desktop),
+                ("research_with_firecrawl", Gate::Research),
+            ]
+        );
+        let irreversible: Vec<_> = CATALOGUE
+            .iter()
+            .filter(|t| t.irreversible)
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(irreversible, ["run_desktop_task"]);
+        let fish_names: Vec<_> = fish(CATALOGUE).iter().map(|t| t["name"].clone()).collect();
+        let tuple_names: Vec<_> = TOOLS.iter().map(|t| json!(t.0)).collect();
+        assert_eq!(fish_names, tuple_names);
+        assert_eq!(TOOLS[1].2, "query_or_url");
+        assert_eq!(TOOLS[5].2, "");
+    }
+
+    #[test]
+    fn mcp_arguments_follow_the_mcp_schema_and_voice_arguments_the_voice_schema() {
+        let research = |args: Value, access: Access| {
+            McpCall::parse(
+                &json!({"name":"research_with_firecrawl","arguments":args}),
+                access,
+            )
+            .is_ok()
+        };
+        let open = Access {
+            desktop: false,
+            research: true,
+        };
+        assert!(research(
+            json!({"query_or_url":"cats","mode":"extract","limit":5,"columns":"a,b"}),
+            open
+        ));
+        assert!(!research(json!({"query_or_url":"cats"}), Access::default()));
+        for bad in [
+            json!({"limit":0}),
+            json!({"limit":2.0}),
+            json!({"mode":null}),
+            json!({"columns":"x".repeat(241)}),
+        ] {
+            let mut args = bad;
+            args["query_or_url"] = json!("cats");
+            assert!(!research(args, open));
+        }
+        assert!(argument(
+            "research_with_firecrawl",
+            &json!({"query_or_url":"cats","mode":"extract"})
+        )
+        .is_err());
+        assert_eq!(
+            argument(
+                "research_with_firecrawl",
+                &json!({"query_or_url":"cats","mode":"scrape"})
+            )
+            .unwrap(),
+            "cats"
+        );
+        assert_eq!(
+            argument("generate_image", &json!({"prompt":"cat"}))
+                .unwrap_err()
+                .to_string(),
+            "Unknown local tool"
+        );
+        assert!(McpCall::parse(
+            &json!({"name":"save_memory","arguments":{"fact":"x"}}),
+            open
+        )
+        .is_err());
+    }
+
     #[test]
     fn spoken_choice_keeps_the_checked_tradeoff_and_followup_without_adding_claims() {
         let short =
