@@ -962,6 +962,94 @@ mod tests {
         assert_eq!(p.voice, Speech::Gemini);
         assert_eq!(p.local_protocol, Protocol::Chat);
     }
+    /// A settings file written before execution providers became modules.
+    /// Carbon was its own `vessel` value then; it must load, keep its
+    /// effective model and label, and save back byte for byte.
+    const OLD_CARBON_FILE: &str = r#"{
+  "vessel": "carbon",
+  "voice": "gemini",
+  "reflex": true,
+  "local_only": false,
+  "screen": true,
+  "incognito_shield": true,
+  "pixels": true,
+  "thumbnails": false,
+  "codex_profile": "",
+  "claude_profile": "",
+  "claude_use_token": false,
+  "codex_model": "",
+  "codex_preset": "standard",
+  "claude_model": "",
+  "openai_model": "gpt-4.1-mini",
+  "anthropic_model": "claude-sonnet-4-6",
+  "local_protocol": "chat",
+  "compatible_protocol": "chat",
+  "local_json": true,
+  "compatible_json": true,
+  "local_url": "http://127.0.0.1:11434/v1",
+  "local_model": "qwen3:0.6b",
+  "compatible_url": "https://openrouter.ai/api/v1",
+  "compatible_model": "openai/gpt-4.1-mini",
+  "agent_id": "",
+  "fish_voice": "",
+  "gemini_voice": "Aoede",
+  "gemini_locale": "",
+  "duplex_voice": "Fola",
+  "mic": "",
+  "direct_mic": false,
+  "onboarded": true,
+  "control_mode": "drive",
+  "workspace": false,
+  "embedding": false,
+  "display_name": "",
+  "timezone": "local",
+  "budget": 1.0
+}"#;
+    #[test]
+    fn an_old_settings_file_keeps_its_execution_model() {
+        let dir = tempfile::tempdir().unwrap();
+        for (vessel, label) in [
+            ("carbon", "Gemini 4 Carbon · Google API"),
+            ("gemini", "Gemini 4 Neon · Google API"),
+        ] {
+            let file = OLD_CARBON_FILE.replace("\"carbon\"", &format!("\"{vessel}\""));
+            fs::write(dir.path().join("settings.json"), &file).unwrap();
+            // Any key would do: with none the loader would pick a fallback.
+            let mut values = HashMap::new();
+            values.insert("google".into(), "test-key".into());
+            let keys = Keys {
+                values: Arc::new(values),
+                ..Default::default()
+            };
+            let p = load_prefs(dir.path(), &keys);
+            assert!(p.onboarded && p.screen, "{vessel} file was reset");
+            assert_eq!(p.executor(), label);
+            assert_eq!(serde_json::to_string_pretty(&p).unwrap(), file);
+        }
+        let p: Prefs = serde_json::from_str(OLD_CARBON_FILE).unwrap();
+        assert_eq!(p.vessel, Vessel::Carbon);
+        assert_ne!(p.vessel, Vessel::Gemini);
+    }
+    #[test]
+    fn execution_choices_keep_their_wire_names() {
+        for name in [
+            "codex",
+            "claude",
+            "anthropic",
+            "gemini",
+            "carbon",
+            "local",
+            "compatible",
+            "openai",
+        ] {
+            let v: Vessel = serde_json::from_value(name.into()).unwrap();
+            assert_eq!(serde_json::to_value(v).unwrap(), name);
+        }
+        for name in ["duplex", "neon", "gemini-4-carbon", "", "Gemini"] {
+            assert!(serde_json::from_value::<Vessel>(name.into()).is_err(), "{name}");
+        }
+        assert_eq!(Vessel::default(), Vessel::Gemini);
+    }
     #[test]
     fn device_only_fails_closed_for_every_outbound_setting() {
         let p = Prefs {
