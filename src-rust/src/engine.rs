@@ -1307,6 +1307,7 @@ pub struct Runtime {
     pub device: Arc<dyn DesktopDriver>,
     pub lock: Arc<Interlock>,
     pub store: Store,
+    pub sources: crate::memory::Sources,
     pub http: Client,
     pub keys: RwLock<Keys>,
     // A live task, call or connection test pins its provider, credential and policy.
@@ -1346,6 +1347,7 @@ impl Runtime {
             dir: dir.clone(),
             lock: Arc::new(Interlock::default()),
             store: Store::open(&dir)?,
+            sources: Default::default(),
             http: http(),
             keys: RwLock::new(keys),
             connection: Default::default(),
@@ -1586,15 +1588,11 @@ impl Runtime {
             !k.redactor.secret(q) && !guard::injected(q),
             "Sensitive or untrusted text cannot be stored or searched"
         );
-        let vec = if p.embedding && !q.is_empty() {
-            providers::embedding(&self.http, &k, q).await?
-        } else {
-            vec![]
-        };
+        let local = self.local_memory(&k, p.embedding);
         if save {
-            Ok(json!({"id":self.store.save(q,&vec)?,"saved":true}))
+            Ok(json!({"id":self.sources.save(&local, q).await?,"saved":true}))
         } else {
-            Ok(json!({"matches":self.store.recall(q,&vec)?}))
+            Ok(json!({"matches":self.sources.recall(&local, &k.redactor, q).await?}))
         }
     }
     pub async fn inspect(&self, q: &str) -> Result<Value> {

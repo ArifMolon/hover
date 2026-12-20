@@ -1,0 +1,177 @@
+//! The memory source seam: recall asks every source, a write goes to one.
+use crate::{engine::Runtime, guard, guard::Redactor, settings::Keys};
+use anyhow::{bail, ensure, Context, Result};
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{collections::HashSet, sync::Arc};
+
+mod local;
+pub(crate) use local::Local;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    ReadOnly,
+    ReadWrite,
+}
+
+/// One match. `score` only means something inside the source that gave it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Hit {
+    /// An integer in the local store, a string in every other source.
+    pub id: Value,
+    pub body: String,
+    pub at: String,
+    pub score: f64,
+}
+
+/// `save` and `forget` are only called on a `ReadWrite` source.
+#[async_trait]
+pub trait MemorySource: Send + Sync {
+    fn name(&self) -> &str;
+    fn access(&self) -> Access;
+    /// Best match first. An empty query lists the latest facts.
+    async fn recall(&self, query: &str) -> Result<Vec<Hit>>;
+    /// Returns the new fact's id.
+    async fn save(&self, text: &str) -> Result<Value>;
+    /// `false` if the source has no such fact.
+    async fn forget(&self, id: &Value) -> Result<bool>;
+}
+
+/// The sources that are on besides the local store, which is always read.
+///
+/// A customer package or admin setting will pick them where `Runtime::new`
+/// builds this; until then `default` is the local store alone.
+#[derive(Default)]
+pub struct Sources {
+    outside: Vec<Arc<dyn MemorySource>>,
+    /// The index in `outside` that takes writes; `None` is the local store.
+    write: Option<usize>,
+}
+
+impl Sources {
+    pub fn add(&mut self, source: Arc<dyn MemorySource>) -> Result<()> {
+        let name = source.name();
+        ensure!(
+            !name.is_empty()
+                && !name.contains(':')
+                && name != local::NAME
+                && self.find(name).is_none(),
+            "Memory source names must be unique, without ':'"
+        );
+        self.outside.push(source);
+        Ok(())
+    }
+
+    pub fn write_to(&mut self, name: &str) -> Result<()> {
+        let index = self.find(name).context("Unknown memory source")?;
+        writable(self.outside[index].as_ref())?;
+        self.write = Some(index);
+        Ok(())
+    }
+
+    fn find(&self, name: &str) -> Option<usize> {
+        self.outside.iter().position(|s| s.name() == name)
+    }
+
+    pub(crate) async fn save(&self, local: &Local<'_>, text: &str) -> Result<Value> {
+        match self.write {
+            Some(index) => {
+                let source = &self.outside[index];
+                Ok(qualify(source.name(), &source.save(text).await?))
+            }
+            None => local.save(text).await,
+        }
+    }
+
+    /// A source that fails or returns guarded text is left out, so it cannot
+    /// take the local store's answer down with it.
+    pub(crate) async fn recall(
+        &self,
+        local: &Local<'_>,
+        redactor: &Redactor,
+        query: &str,
+    ) -> Result<Vec<Hit>> {
+        let outside = futures_util::future::join_all(self.outside.iter().map(|source| async {
+            let mut hits = source.recall(query).await.unwrap_or_default();
+            hits.retain_mut(|hit| {
+                hit.id = qualify(source.name(), &hit.id);
+                let id = hit.id.as_str().unwrap_or_default();
+                [id, &hit.body, &hit.at]
+                    .iter()
+                    .all(|text| !redactor.secret(text) && !guard::injected(text))
+            });
+            hits
+        }));
+        let (own, outside) = futures_util::future::join(local.recall(query), outside).await;
+        let mut lists = vec![own?];
+        lists.extend(outside);
+        Ok(interleave(lists))
+    }
+
+    async fn forget(&self, local: &Local<'_>, id: &Value) -> Result<()> {
+        let removed = if id.is_i64() {
+            local.forget(id).await?
+        } else {
+            let (name, own) = id
+                .as_str()
+                .and_then(|id| id.split_once(':'))
+                .context("Missing memory")?;
+            let Some(index) = self.find(name) else {
+                bail!("Missing memory");
+            };
+            let source = self.outside[index].as_ref();
+            writable(source)?;
+            source.forget(&Value::from(own)).await?
+        };
+        ensure!(removed, "Memory not found");
+        Ok(())
+    }
+}
+
+fn writable(source: &dyn MemorySource) -> Result<()> {
+    ensure!(
+        source.access() == Access::ReadWrite,
+        "This memory source is read-only"
+    );
+    Ok(())
+}
+
+/// Ids from outside sources carry the source's name, so `forget` can find it.
+fn qualify(source: &str, id: &Value) -> Value {
+    // A string without its JSON quotes; anything else as written.
+    let own = id.as_str().map_or_else(|| id.to_string(), str::to_owned);
+    format!("{source}:{own}").into()
+}
+
+/// Every source's best hit, then every source's second, and so on. Of two
+/// identical bodies the first stays.
+fn interleave(lists: Vec<Vec<Hit>>) -> Vec<Hit> {
+    let mut seen = HashSet::new();
+    let mut merged = Vec::new();
+    let mut lists: Vec<_> = lists.into_iter().map(Vec::into_iter).collect();
+    loop {
+        let rank: Vec<_> = lists.iter_mut().filter_map(Iterator::next).collect();
+        if rank.is_empty() {
+            return merged;
+        }
+        merged.extend(rank.into_iter().filter(|h| seen.insert(h.body.clone())));
+    }
+}
+
+impl Runtime {
+    pub(crate) fn local_memory<'a>(&'a self, keys: &'a Keys, embedding: bool) -> Local<'a> {
+        Local {
+            store: &self.store,
+            http: &self.http,
+            keys,
+            embedding,
+        }
+    }
+
+    pub async fn forget_memory(&self, id: &Value) -> Result<()> {
+        let keys = self.secrets();
+        let local = self.local_memory(&keys, false);
+        self.sources.forget(&local, id).await
+    }
+}
