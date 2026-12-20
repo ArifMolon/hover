@@ -638,6 +638,7 @@ struct Pad {
     name: &'static str,
     access: Access,
     down: bool,
+    slow: bool,
     saved: Mutex<Vec<String>>,
 }
 #[async_trait]
@@ -652,6 +653,9 @@ impl MemorySource for Pad {
         Ok(vec![])
     }
     async fn save(&self, text: &str) -> Result<Value> {
+        if self.slow {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
         anyhow::ensure!(!self.down, "connection refused");
         self.saved.lock().unwrap().push(text.to_owned());
         Ok(json!("c1"))
@@ -665,6 +669,7 @@ fn pad(rt: &mut Runtime, name: &'static str, access: Access, down: bool) -> Arc<
         name,
         access,
         down,
+        slow: false,
         saved: Default::default(),
     });
     rt.sources.add(pad.clone()).unwrap();
@@ -713,12 +718,12 @@ async fn honcho_down_keeps_it_locally_and_says_so_tr_en() {
         (
             "Bana kısa cevap ver.",
             "Bana kısa cevap ver",
-            "bu cihaza kaydettim",
+            "Honcho'ya ulaşamadım, bu cihaza kaydettim",
         ),
         (
             "I like tables over bullet lists.",
             "I like tables over bullet lists",
-            "so I kept it on this device",
+            "Honcho was unreachable, so I kept it on this device",
         ),
     ] {
         let (mut rt, events, _dir) = runtime_with(Prefs::default());
@@ -803,7 +808,7 @@ async fn a_typed_remember_goes_to_its_owner_with_a_trace() {
     assert!(reply["message"]
         .as_str()
         .unwrap()
-        .contains("so I kept it on this device"));
+        .contains("Honcho was unreachable, so I kept it on this device"));
     // The run path keeps the words after "remember that" as they were typed.
     assert_eq!(local_facts(&rt), ["I like tables over bullet lists."]);
     assert_eq!(
@@ -857,4 +862,41 @@ fn workflow_saves_keep_their_path() {
         let route = preview(said, Context::default()).route;
         assert!(!route.starts_with("memory."), "{said}: {route}");
     }
+}
+
+/// A slow owner, a read-only one and a down default write source: each
+/// leaves the words in the local store itself, with a sentence for each.
+#[tokio::test]
+async fn every_failing_owner_falls_back_to_the_local_store_itself() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    let slow = Arc::new(Pad {
+        name: "honcho",
+        access: Access::ReadWrite,
+        down: false,
+        slow: true,
+        saved: Default::default(),
+    });
+    rt.sources.add(slow).unwrap();
+    pad(&mut rt, "notes", Access::ReadOnly, false);
+    // A configured write source is not the local store: a fallback skips it.
+    rt.sources.write_to("honcho").unwrap();
+    let started = std::time::Instant::now();
+    let reply = spoken_save(&rt, json!({"fact":"I like tables over bullet lists."})).await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("Honcho was unreachable"), "{message}");
+    let reply = spoken_save(
+        &rt,
+        json!({"fact":"The rate limit was 60 per minute","kind":"note"}),
+    )
+    .await;
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("could not write to Obsidian"), "{message}");
+    assert_eq!(
+        local_facts(&rt),
+        [
+            "The rate limit was 60 per minute",
+            "I like tables over bullet lists"
+        ]
+    );
 }

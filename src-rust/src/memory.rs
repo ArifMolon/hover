@@ -129,6 +129,14 @@ impl Sources {
         name == local::NAME || self.find(name).is_some()
     }
 
+    /// The named source's access, if it is on.
+    pub(crate) fn access(&self, name: &str) -> Option<Access> {
+        if name == local::NAME {
+            return Some(Access::ReadWrite);
+        }
+        self.find(name).map(|index| self.outside[index].access())
+    }
+
     fn find(&self, name: &str) -> Option<usize> {
         self.outside.iter().position(|s| s.name() == name)
     }

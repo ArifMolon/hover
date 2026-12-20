@@ -5,7 +5,7 @@
 use super::route::{
     decide, lang, policy, rules, By, Classifier, Context, Lang, Op, Owner, Route, Verdict,
 };
-use super::{cut, interleave, Hit};
+use super::{cut, interleave, Access, Hit, MemorySource};
 use crate::{engine::Runtime, guard};
 use anyhow::{ensure, Result};
 use regex::Regex;
@@ -221,18 +221,23 @@ impl Runtime {
         } else {
             match self.sources.save_to(&local, name, text).await {
                 Ok(id) => (id, None),
-                Err(_) => {
-                    let off = !self.sources.has(name);
-                    (self.sources.save(&local, text).await?, Some(off))
-                }
+                // The fallback is the local store itself, never a configured
+                // write source, which may be the one that failed.
+                Err(_) => (local.save(text).await?, Some(self.sources.access(name))),
             }
         };
         let (en, dative) = shown(route.owner);
         let message = match failed {
-            Some(true) if tr => format!("{en} kapalı, bu cihaza kaydettim."),
-            Some(true) => format!("{en} is off, so I kept it on this device."),
-            Some(false) if tr => format!("{dative} yazamadım, bu cihaza kaydettim."),
-            Some(false) => format!("I could not write to {en}, so I kept it on this device."),
+            Some(None) if tr => format!("{en} kapalı, bu cihaza kaydettim."),
+            Some(None) => format!("{en} is off, so I kept it on this device."),
+            Some(Some(Access::ReadOnly)) if tr => {
+                format!("{dative} yazamadım, bu cihaza kaydettim.")
+            }
+            Some(Some(Access::ReadOnly)) => {
+                format!("I could not write to {en}, so I kept it on this device.")
+            }
+            Some(_) if tr => format!("{dative} ulaşamadım, bu cihaza kaydettim."),
+            Some(_) => format!("{en} was unreachable, so I kept it on this device."),
             None if back && tr => format!("Son sonucu kaydettim: {}", cut(text, 120)),
             None if back => format!("I saved the last result: {}", cut(text, 120)),
             None if route.owner == Owner::Local => {
