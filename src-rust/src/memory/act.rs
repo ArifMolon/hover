@@ -50,6 +50,25 @@ fn forget_words(said: &str) -> bool {
     matches!(rules(said, &Context::default()), Verdict::Memory(route, _) if route.op == Op::Delete)
 }
 
+/// "Forget it, just close the window.": words that open with a forget the
+/// router calls not memory. Said to a save tool they are neither a fact to
+/// keep nor a forget. `Some(Lang)` of the reply when they are; an opening
+/// "unut" makes it Turkish.
+fn brushed_off(said: &str) -> Option<Lang> {
+    static OPENS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"^(?:(?:oh|ok|okay|well|just|never mind|neyse|tamam|boşver)[ ,]+)*(forget|unut)\b",
+        )
+        .unwrap()
+    });
+    let folded = fold(said);
+    let verb = OPENS.captures(folded.trim_start())?.get(1)?.as_str();
+    if !matches!(rules(said, &Context::default()), Verdict::NotMemory) {
+        return None;
+    }
+    Some(if verb == "unut" { Lang::Tr } else { lang(said) })
+}
+
 /// The delete route for words an entry point already knows are a forget.
 /// A rule's route wins (a note or knowledge delete is refused by policy);
 /// anything else searches the local store and Honcho.
@@ -685,6 +704,15 @@ impl Runtime {
     ) -> Result<Value> {
         if forget_words(said) {
             return self.forget_said(said, default, approve).await;
+        }
+        if let Some(spoken) = brushed_off(said) {
+            crate::trace::memory(&format!("local · none · {} · not memory", default.note()));
+            let message = if spoken == Lang::Tr {
+                "Bu bir \"boşver\" gibi; hiçbir şey kaydetmedim."
+            } else {
+                "That sounds like \"never mind\", so I saved nothing."
+            };
+            return Ok(json!({"message":message,"saved":false}));
         }
         self.save_memory(said, ctx, default, None).await
     }

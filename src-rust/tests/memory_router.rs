@@ -1776,6 +1776,22 @@ async fn a_bare_forget_in_another_request_never_deletes() {
     assert!(!route.starts_with("memory."), "{route}");
     // Said to the forget tool, nothing matches: see `tools.rs`,
     // `forget_memory_is_native_and_deletes_only_after_the_card`.
+    // R07 review L6: said to the save tool, nothing is saved either, and
+    // the reply says so.
+    for (said, reply_has) in [
+        (said, "saved nothing"),
+        ("Unut gitsin, pencereyi kapat.", "hiçbir şey kaydetmedim"),
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+        let (reply, card) = spoken(&rt, "save_memory", json!({ "fact": said }), true).await;
+        assert!(card.is_none(), "{said}");
+        assert_ne!(reply["saved"], true, "{said}: {reply}");
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains(reply_has), "{said}: {message}");
+        assert!(local_facts(&rt).is_empty(), "{said}");
+        assert!(honcho.saved.lock().unwrap().is_empty(), "{said}");
+    }
 }
 
 /// Story 20: a source that cannot delete, or cannot be searched, is named
