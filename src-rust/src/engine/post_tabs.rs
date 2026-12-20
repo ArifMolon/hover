@@ -1,4 +1,5 @@
 use super::*;
+use crate::brand::brand;
 use crate::{
     navigation,
     platform::{BrowserLink, BrowserPage},
@@ -544,7 +545,7 @@ fn tab_snapshot(device: &dyn DesktopDriver, window: &WindowInfo) -> Result<BTree
     let tabs: BTreeSet<_> = ids.iter().copied().collect();
     ensure!(
         !ids.is_empty() && tabs.len() == ids.len() && !tabs.contains(&0),
-        "Hover couldn’t verify the browser tab identities"
+        concat!(brand!(), " couldn’t verify the browser tab identities")
     );
     Ok(tabs)
 }
@@ -633,7 +634,11 @@ impl Run<'_> {
             {
                 ensure!(
                     engine.device.permissions().accessibility,
-                    "Allow Accessibility for Hover to read the browser's links."
+                    concat!(
+                        "Allow Accessibility for ",
+                        brand!(),
+                        " to read the browser's links."
+                    )
                 );
             }
             if let Some(chat) = self.chat.filter(|_| self.origin == Origin::Voice) {
@@ -674,9 +679,11 @@ impl Run<'_> {
             if display_id.is_some() {
                 bail!("The requested display has no visible browser window with the source feed.");
             }
-            bail!(
-                "Bring the source page to the front in your browser so Hover can read its links."
-            );
+            bail!(concat!(
+                "Bring the source page to the front in your browser so ",
+                brand!(),
+                " can read its links."
+            ));
         };
         if let Some(chat) = self.chat {
             engine.cancel_pending_browser(chat);
@@ -689,9 +696,10 @@ impl Run<'_> {
             "Protected browser window excluded"
         );
         engine.event("desktop", json!({"req_id":self.id,"mode":self.mode}));
-        let source = web_url(&page.document).context(
-            "Hover couldn’t read the active web page’s address. Wait for it to load and try again.",
-        )?;
+        let source = web_url(&page.document).context(concat!(
+            brand!(),
+            " couldn’t read the active web page’s address. Wait for it to load and try again."
+        ))?;
         c.p.require_network()?;
         let links = page.links.take().context(
             "The current page could not be read completely. Wait for it to load and try again.",
@@ -766,7 +774,10 @@ impl Run<'_> {
         }
         ensure!(
             destination == Destination::Window || page.tabs > 0,
-            "Hover couldn’t verify the current browser’s tab strip."
+            concat!(
+                brand!(),
+                " couldn’t verify the current browser’s tab strip."
+            )
         );
         ensure!(
             std::env::var_os("REFLEXDESK_TARGET_PID").is_none(),

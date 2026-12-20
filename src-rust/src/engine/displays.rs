@@ -1,4 +1,5 @@
 use super::*;
+use crate::brand::brand;
 use crate::{navigation, platform::Display};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -191,10 +192,11 @@ pub(super) fn select_relative(
             .iter()
             .find(|d| d.primary)
             .context("The main display is unavailable"),
-        TargetDisplay::Widget => displays
-            .iter()
-            .find(|d| d.widget)
-            .context("Show Hover’s widget to choose its display"),
+        TargetDisplay::Widget => displays.iter().find(|d| d.widget).context(concat!(
+            "Show ",
+            brand!(),
+            "’s widget to choose its display"
+        )),
         TargetDisplay::Secondary => {
             let mut secondary = displays.iter().filter(|d| !d.primary);
             let display = secondary
@@ -213,7 +215,11 @@ pub(super) fn select_relative(
             );
             let reference = match reference {
                 Some(id) if displays.iter().any(|d| d.id == id) => id,
-                Some(_) => bail!("The display Hover was using has disconnected"),
+                Some(_) => bail!(concat!(
+                    "The display ",
+                    brand!(),
+                    " was using has disconnected"
+                )),
                 None => select(displays, TargetDisplay::Widget)?.id,
             };
             displays
@@ -228,9 +234,9 @@ pub(super) fn describe(displays: &[Display], redactor: &guard::Redactor) -> Stri
     let mut lines = Vec::new();
     for display in displays {
         let role = match (display.primary, display.widget) {
-            (true, true) => "main display and Hover’s screen",
+            (true, true) => concat!("main display and ", brand!(), "’s screen"),
             (true, false) => "main display",
-            (false, true) => "Hover’s screen",
+            (false, true) => concat!(brand!(), "’s screen"),
             (false, false) => "secondary display",
         };
         let mut apps = Vec::new();

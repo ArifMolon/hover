@@ -1,3 +1,4 @@
+use crate::brand::brand;
 use crate::{guard::Interlock, model::*};
 use anyhow::{ensure, Result};
 use std::sync::Arc;
@@ -296,13 +297,15 @@ pub trait DesktopDriver: Send + Sync + 'static {
             .browser_page(false)?
             .filter(|page| page.window.pid == window.pid && page.window.id == window.id)
             .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Bring the browser window where Hover opened those tabs to the front."
-                )
+                anyhow::anyhow!(concat!(
+                    "Bring the browser window where ",
+                    brand!(),
+                    " opened those tabs to the front."
+                ))
             })?;
         ensure!(
             page.has_tab_ids(),
-            "Hover couldn’t verify the browser tab identities"
+            concat!(brand!(), " couldn’t verify the browser tab identities")
         );
         Ok(page.tab_ids)
     }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::brand::brand;
 use crate::navigation::{is_browser, same_app, same_page, Destination, Navigation};
 
 pub(super) struct Launch {
@@ -202,7 +203,7 @@ impl Run<'_> {
             );
             ensure!(
                 engine.device.permissions().accessibility,
-                "Allow Accessibility for Hover to place the window"
+                concat!("Allow Accessibility for ", brand!(), " to place the window")
             );
             if web {
                 let dev = engine.device.clone();

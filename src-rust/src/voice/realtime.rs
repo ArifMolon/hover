@@ -1407,7 +1407,7 @@ mod brand_tests {
     #[test]
     fn default_speech_prompt_is_unchanged() {
         let listed = crate::tools::realtime_listed(crate::tools::CATALOGUE);
-        let text = speak().replace(&listed, "<tools>");
+        let text = speak_as("Hover").replace(&listed, "<tools>");
         let pin: String = Sha256::digest(text.as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))

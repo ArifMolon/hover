@@ -1,3 +1,4 @@
+use crate::brand::brand;
 use crate::{
     decision,
     guard::{self, Interlock, Verdict},
@@ -2039,7 +2040,7 @@ impl Runtime {
             ticket,
             mode,
             origin,
-            via: "Direct · Hover".into(),
+            via: concat!("Direct · ", brand!()).into(),
             seq: 0,
             step: 0,
             tick: None,
@@ -2163,7 +2164,7 @@ impl Runtime {
                 } else if let Some(reference) = close_tabs.as_ref() {
                     job.close_browser_tabs(&ctx, reference).await
                 } else if unresolved_close {
-                    bail!("Which items should I close? If you mean the tabs Hover opened, say “close the tabs you just opened.”")
+                    bail!(concat!("Which items should I close? If you mean the tabs ", brand!(), " opened, say “close the tabs you just opened.”"))
                 } else {
                     job.process(&ctx,goal,navigation,ordered,post_tabs,grok_prompt.as_deref()).await
                 }
@@ -2180,7 +2181,7 @@ impl Runtime {
                 (true, true) => format!("Decision 2 + {executor}"),
                 (true, false) => "Decision 2 · Google API".into(),
                 (false, true) => executor,
-                (false, false) => "Direct · Hover".into(),
+                (false, false) => concat!("Direct · ", brand!()).into(),
             };
         } else if job.via.starts_with("Direct") && (decided || planned) {
             job.via = format!(
@@ -2333,9 +2334,11 @@ impl Runtime {
                     .find(|(stored_id, _)| stored_id == id)
                     .map(|(_, workflow)| workflow.clone())
             })
-            .context(
-                "Complete a verified task in this conversation, then ask Hover to remember how it did it.",
-            )?;
+            .context(concat!(
+                "Complete a verified task in this conversation, then ask ",
+                brand!(),
+                " to remember how it did it."
+            ))?;
         if let Some(name) = name {
             workflow.name = workflow::hint(name, redactor, 100);
         }
@@ -2430,7 +2433,7 @@ impl Run<'_> {
             } else if result["acked"] == true {
                 Some(WorkflowStep::new(
                     "control_app_ui",
-                    "Apply the requested action in Hover",
+                    concat!("Apply the requested action in ", brand!()),
                     "Confirm the local interface acknowledged it",
                 ))
             } else {

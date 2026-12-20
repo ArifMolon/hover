@@ -357,7 +357,7 @@ void rd_source_display_picker(const char *nonce, uint32_t reference, RDDisplayPi
             chip.contentView.layer.borderColor = accent.CGColor;
             chip.contentView.layer.borderWidth = 2.;
             chip.contentView.layer.cornerRadius = 12.;
-            NSString *name = display == reference ? @"Hover last looked here"
+            NSString *name = display == reference ? @BRAND " last looked here"
                 : (display == CGMainDisplayID() ? @"Main display" : @"Secondary display");
             NSTextField *label = [NSTextField labelWithString:name];
             label.frame = NSMakeRect(11., 31., 226., 15.);

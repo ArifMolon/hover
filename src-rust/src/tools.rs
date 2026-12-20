@@ -6,6 +6,7 @@
 //!
 //! Every caller is checked at invocation as well as discovery. No transport
 //! can opt itself into another origin's permissions.
+use crate::brand::brand;
 use crate::{
     engine::{Chat, Runtime},
     mcp::Access,
@@ -241,7 +242,7 @@ pub const CATALOGUE: &[Tool] = &[
             summary: Summary::Spoken,
             listed: None,
             realtime: Realtime {
-                description: Some("Carry out a desktop action or follow-up. Preserve the goal, constraints, display wording and references to earlier actions. Your screen is the display with the Hover widget. Hover handles changes to its own speaking voice outside this tool."),
+                description: Some(concat!("Carry out a desktop action or follow-up. Preserve the goal, constraints, display wording and references to earlier actions. Your screen is the display with the ", brand!(), " widget. ", brand!(), " handles changes to its own speaking voice outside this tool.")),
                 ..Realtime::NONE
             },
         }),
@@ -341,7 +342,7 @@ pub const CATALOGUE: &[Tool] = &[
             summary: Summary::Spoken,
             listed: Some(Listing { rank: 3, clause: "to save a fact" }),
             realtime: Realtime {
-                description: Some("Save a new personal fact the speaker provides. Requests to remember how Hover did a task or to save a workflow go to run_desktop_task."),
+                description: Some(concat!("Save a new personal fact the speaker provides. Requests to remember how ", brand!(), " did a task or to save a workflow go to run_desktop_task.")),
                 listed: Some(Listing { rank: 2, clause: "to save facts" }),
                 ..Realtime::NONE
             },
@@ -392,9 +393,9 @@ pub const CATALOGUE: &[Tool] = &[
             params: &[need("tab", Kind::Choice(&crate::controls::TABS))],
             run: panel,
             summary: Summary::Raw,
-            listed: Some(Listing { rank: 3, clause: "for Hover panels" }),
+            listed: Some(Listing { rank: 3, clause: concat!("for ", brand!(), " panels") }),
             realtime: Realtime {
-                listed: Some(Listing { rank: 1, clause: "for panels inside Hover" }),
+                listed: Some(Listing { rank: 1, clause: concat!("for panels inside ", brand!()) }),
                 ..Realtime::NONE
             },
         }),
@@ -1213,6 +1214,8 @@ mod tests {
             "catalogue": {"tools": interface(CATALOGUE, &Sources::none())},
         });
         let text = serde_json::to_string_pretty(&rendered).unwrap() + "\n";
+        // The golden file is the default pack's; another pack only renames.
+        let text = text.replace(crate::brand::NAME, "Hover");
         if std::env::var_os("UPDATE_GOLDEN").is_some() {
             std::fs::write(path, &text).unwrap();
         }
