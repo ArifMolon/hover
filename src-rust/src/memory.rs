@@ -1,15 +1,18 @@
 //! The memory source seam: recall asks every source, a write goes to one.
-use crate::{engine::Runtime, guard, guard::Redactor, settings::Keys};
+use crate::{engine::Runtime, guard, guard::Redactor, settings, settings::Keys};
 use anyhow::{bail, ensure, Context, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashSet, sync::Arc, time::Duration};
+use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
 pub mod bound;
 mod local;
 pub mod okf;
 pub(crate) use local::Local;
+
+/// Every source the recall tool can name. Only those that are on answer.
+pub const SOURCE_NAMES: &[&str] = &[local::NAME, okf::NAME];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -62,6 +65,21 @@ pub struct Sources {
 }
 
 impl Sources {
+    /// The app's own data folder reads project knowledge under the folders
+    /// bound in its `memory-sources.json`. Any other folder (a test's) binds
+    /// none, and an isolated profile has no default folders.
+    pub(crate) fn for_dir(dir: &Path) -> Self {
+        let mut sources = Self::default();
+        if dir == settings::data_dir() {
+            if let Some(home) = dirs::home_dir() {
+                let defaults = settings::isolated_dir().is_none();
+                let config = bound::Config::load(dir, &home, defaults);
+                sources.outside.push(Arc::new(okf::Knowledge::new(config)));
+            }
+        }
+        sources
+    }
+
     pub fn add(&mut self, source: Arc<dyn MemorySource>) -> Result<()> {
         let name = source.name();
         ensure!(
@@ -222,5 +240,14 @@ impl Runtime {
         let keys = self.secrets();
         let local = self.local_memory(&keys, false);
         self.sources.forget(&local, id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_folder_other_than_the_data_folder_binds_no_outside_source() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(super::Sources::for_dir(dir.path()).outside.is_empty());
     }
 }

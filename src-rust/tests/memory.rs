@@ -371,3 +371,32 @@ async fn recall_with_a_source_asks_only_that_source() {
         .is_err());
     assert_eq!(team.calls(), ["recall "]);
 }
+
+#[tokio::test]
+async fn the_recall_tool_passes_its_source_on() {
+    let (mut rt, _dir) = runtime();
+    rt.memory(true, "local walls are indigo").await.unwrap();
+    let knowledge = Fake::new(
+        "knowledge",
+        Access::ReadOnly,
+        &[("shop/a.md", "Project shop: walls")],
+    );
+    rt.sources.add(knowledge.clone()).unwrap();
+    let call = |args: Value| reflexdesk::tools::client_tool(&rt, "recall_memory", args);
+
+    let reply = call(json!({"query":"walls","source":"knowledge"}))
+        .await
+        .unwrap();
+    assert_eq!(bodies(&reply), ["Project shop: walls"]);
+    let reply = call(json!({"query":"walls","source":"local"}))
+        .await
+        .unwrap();
+    assert_eq!(bodies(&reply), ["local walls are indigo"]);
+    let reply = call(json!({"query":"walls"})).await.unwrap();
+    assert_eq!(bodies(&reply).len(), 2);
+    assert_eq!(knowledge.calls(), ["recall walls", "recall walls"]);
+    let error = call(json!({"query":"walls","source":"elsewhere"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Unsupported tool option");
+}

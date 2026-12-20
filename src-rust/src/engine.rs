@@ -1355,7 +1355,7 @@ impl Runtime {
             dir: dir.clone(),
             lock: Arc::new(Interlock::default()),
             store: Store::open(&dir)?,
-            sources: Default::default(),
+            sources: crate::memory::Sources::for_dir(&dir),
             http: http(),
             keys: RwLock::new(keys),
             connection: Default::default(),
