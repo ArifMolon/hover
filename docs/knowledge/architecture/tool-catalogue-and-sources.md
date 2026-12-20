@@ -47,7 +47,7 @@ The registry enforces:[^sources-rs]
 
 `SourceTool::read_only` is true only when the source says so (MCP `annotations.readOnlyHint`); unsaid is false. `irreversible` stays the approval rule: a stdio MCP tool asks unless it says `readOnlyHint: true` or `destructiveHint: false`; a remote MCP tool asks unless it says `readOnlyHint: true`.[^sources-rs][^mcp-http-rs]
 
-The registry is local sources (Orca, `mcp-servers.json`) found once, plus the tenant's remote sources. `sources::use_remote` publishes local + remote as the registry `installed()` and `ready()` return; each publish leaks the previous registry (a voice session may still hold it), so it happens only at start, after a tenant settings refresh and after a sign-in (also a failed one). The registry keeps each shown tool by source and name and looks it up in the source's current list on every use, so a source that lists again never makes it resolve a stale index.[^sources-rs][^shell-rs]
+The registry is local sources (Orca, `mcp-servers.json`) found once, plus the tenant's remote sources. `sources::use_remote` publishes local + remote as the registry `installed()` and `ready()` return; each publish leaks the previous registry (a voice session may still hold it), so it happens only at start, after a tenant settings refresh (every 15 minutes) that changed a source or a sign-in state, and after a sign-in (also a failed one). Publishes run one at a time, so a slow refresh never publishes over a newer sign-in. The registry keeps each shown tool by source and name and looks it up in the source's current list on every use, so a source that lists again never makes it resolve a stale index.[^sources-rs][^shell-rs]
 
 # Built-in Adapters
 

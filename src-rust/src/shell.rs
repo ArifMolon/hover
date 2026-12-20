@@ -177,12 +177,23 @@ type Remote = Arc<Mutex<Vec<Arc<HttpMcp>>>>;
 
 /// Build the tenant's remote MCP sources from its settings in use, keeping
 /// one whose name and address did not change, connect the new or signed-out
-/// ones, and publish them beside the local sources.
-async fn publish_remote(tenant: &crate::tenant::Tenant, remote: &Remote, rt: &Arc<Runtime>) {
+/// ones, and publish them beside the local sources. Each publish leaks the
+/// registry before it, so unless `always` (start, sign-in) it is skipped when
+/// the sources and their sign-in states did not change.
+async fn publish_remote(
+    tenant: &crate::tenant::Tenant,
+    remote: &Remote,
+    rt: &Arc<Runtime>,
+    always: bool,
+) {
+    // One at a time: a slow refresh must not publish over a newer sign-in.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
     let settings = tenant.current().0;
+    let mut changed = always;
     let list: Vec<Arc<HttpMcp>> = {
         let old = remote.lock().unwrap();
-        settings
+        let list: Vec<Arc<HttpMcp>> = settings
             .sources
             .iter()
             .filter_map(|spec| {
@@ -202,16 +213,23 @@ async fn publish_remote(tenant: &crate::tenant::Tenant, remote: &Remote, rt: &Ar
                     ))
                 }))
             })
-            .collect()
+            .collect();
+        changed |=
+            list.len() != old.len() || !list.iter().zip(old.iter()).all(|(a, b)| Arc::ptr_eq(a, b));
+        list
     };
     for source in &list {
-        if source.status() != AuthStatus::SignedIn {
-            source.connect().await;
+        let before = source.status();
+        if before != AuthStatus::SignedIn {
+            changed |= source.connect().await != before;
         }
     }
-    *remote.lock().unwrap() = list.clone();
-    let shared = list.into_iter().map(|s| s as Arc<dyn Source>).collect();
-    let _ = tokio::task::spawn_blocking(move || crate::sources::use_remote(shared)).await;
+    if changed {
+        *remote.lock().unwrap() = list.clone();
+        let shared = list.into_iter().map(|s| s as Arc<dyn Source>).collect();
+        let _ = tokio::task::spawn_blocking(move || crate::sources::use_remote(shared)).await;
+    }
+    // The tenant row shows each refresh, published or not.
     rt.event("settings", rt.snapshot());
 }
 fn show(app: &AppHandle, name: &str, focus: bool) {
@@ -1483,7 +1501,7 @@ impl Desktop {
                 // Published either way: a sign-in that fails late may
                 // already have listed the tools again.
                 let signed = source.sign_in(|url| device.open_url(url)).await;
-                publish_remote(tenant, &self.remote, rt).await;
+                publish_remote(tenant, &self.remote, rt, true).await;
                 signed?;
                 return Ok(self.tenant_status());
             }
@@ -1898,10 +1916,10 @@ fn startup(app: &AppHandle) -> Result<()> {
         rt.set_tenant(Some(tenant.current().0));
         let (remote, rt) = (remote.clone(), rt.clone());
         tauri::async_runtime::spawn(async move {
-            publish_remote(&tenant, &remote, &rt).await;
+            publish_remote(&tenant, &remote, &rt, true).await;
             loop {
                 rt.refresh_tenant(&tenant).await;
-                publish_remote(&tenant, &remote, &rt).await;
+                publish_remote(&tenant, &remote, &rt, false).await;
                 tokio::time::sleep(crate::tenant::REFRESH).await;
             }
         });
