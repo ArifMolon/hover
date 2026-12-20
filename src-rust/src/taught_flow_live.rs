@@ -671,13 +671,14 @@ impl UiRunner for DriverUi<'_> {
                 title: t.label.clone(),
                 identifier: target.identifier.clone(),
                 window_title: frame.window.title.clone(),
+                app: frame.window.app.clone(),
             }))
         })
     }
     fn perform<'a>(
         &'a self,
         ticket: u64,
-        _control: Option<&'a LocatedControl>,
+        control: Option<&'a LocatedControl>,
         step: &'a RecordedStep,
         rendered_text: Option<&'a str>,
     ) -> BoxFuture<'a, Result<()>> {
@@ -692,6 +693,15 @@ impl UiRunner for DriverUi<'_> {
             // The run checked the app just before; the control must still be
             // there on this frame (`locate` below), whatever the title says.
             let frame = self.device.observe(false)?;
+            // Another app may have come to the front since the control was
+            // found, with a control of the same role and title.
+            if let Some(found) = control {
+                ensure!(
+                    in_app(&frame, &found.app),
+                    "{} is no longer in front",
+                    found.app
+                );
+            }
             let window = || Target {
                 id: "window".into(),
                 role: "system".into(),
@@ -931,6 +941,72 @@ mod tests {
         // A changed window title is not a different place.
         t.window_title = "Compose".into();
         assert!(in_context(&f, "Mail", &t));
+    }
+
+    /// A desktop whose front app changes between `find_control` and `perform`.
+    struct Switching {
+        app: Mutex<&'static str>,
+        sent: Mutex<usize>,
+    }
+    impl DesktopDriver for Switching {
+        fn permissions(&self) -> crate::model::Permissions {
+            crate::model::Permissions {
+                accessibility: true,
+                monitor: true,
+                ..Default::default()
+            }
+        }
+        fn permissions_page(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn observe(&self, _: bool) -> Result<Frame> {
+            let mut f = frame(vec![target("AXButton", "Send")]);
+            f.window.app = (*self.app.lock().unwrap()).into();
+            (f.window.bounds.w, f.window.bounds.h) = (100., 100.);
+            (f.targets[0].rect.x, f.targets[0].rect.y) = (10., 10.);
+            (f.targets[0].rect.w, f.targets[0].rect.h) = (10., 10.);
+            Ok(f)
+        }
+        fn monitor(&self, _: std::sync::Arc<Interlock>) -> Result<()> {
+            Ok(())
+        }
+        fn dispatch(
+            &self,
+            _: &crate::model::WindowInfo,
+            _: &Action,
+            _: &Interlock,
+            _: u64,
+        ) -> Result<()> {
+            *self.sent.lock().unwrap() += 1;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_control_found_in_one_app_is_not_clicked_in_another() {
+        let device = Switching {
+            app: Mutex::new("Mail"),
+            sent: Mutex::new(0),
+        };
+        let lock = Interlock::default();
+        let ui = DriverUi {
+            device: &device,
+            lock: &lock,
+        };
+        let ticket = lock.begin().unwrap();
+        let send = RecordedStep {
+            target: step("AXButton", "Send"),
+            action: StepAction::Click,
+            irreversible: false,
+            note: String::new(),
+        };
+        let found = ui.find_control("Mail", &send.target).await.unwrap();
+        assert!(found.is_some());
+        // Another app with its own "Send" button comes to the front.
+        *device.app.lock().unwrap() = "Slack";
+        let err = ui.perform(ticket, found.as_ref(), &send, None).await;
+        assert!(err.is_err());
+        assert_eq!(*device.sent.lock().unwrap(), 0);
     }
 
     #[test]

@@ -43,6 +43,8 @@ pub struct LocatedControl {
     pub title: String,
     pub identifier: String,
     pub window_title: String,
+    /// The app whose window the control was found in.
+    pub app: String,
 }
 
 /// Platform seam for verifying and executing deterministic UI steps.
@@ -613,6 +615,7 @@ mod tests {
                         title: target.title.clone(),
                         identifier: target.identifier.clone(),
                         window_title: target.window_title.clone(),
+                        app: String::new(),
                     }))
                 } else {
                     Ok(None)
