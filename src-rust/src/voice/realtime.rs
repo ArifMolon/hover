@@ -1381,3 +1381,23 @@ mod tests {
         assert!(speech_packet(&json!({"delta":"x".repeat(160001)})).is_err());
     }
 }
+
+#[cfg(test)]
+mod brand_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn default_speech_prompt_is_unchanged() {
+        let listed = crate::tools::realtime_listed(crate::tools::CATALOGUE);
+        let text = speak().replace(&listed, "<tools>");
+        let pin: String = Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            pin,
+            "cba1a85c4608487357ca109a8824787ea6332bd702c1775335f3454b406fe50b"
+        );
+    }
+}

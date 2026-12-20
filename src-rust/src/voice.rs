@@ -1669,3 +1669,58 @@ mod tests {
         assert!(lab.runtime.edit().is_ok());
     }
 }
+
+#[cfg(test)]
+mod brand_tests {
+    use super::*;
+    use crate::tools::{listed, Reach, CATALOGUE};
+    use sha2::{Digest, Sha256};
+
+    // The tool clauses belong to the catalogue, so they are cut out of the pin.
+    fn pin(text: String) -> String {
+        let mut text = text.replace(&listed(CATALOGUE, Reach::Voice, true), "<voice>");
+        let native = listed(CATALOGUE, Reach::Native, false);
+        text = text.replace(&native, "<native>");
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    #[test]
+    fn default_instructions_are_unchanged() {
+        assert_eq!(
+            pin(instructions(true)),
+            "8498813f70d055d8dd3799086330a75b68e23f2097ac2101e1a3956ffe0b263c"
+        );
+        assert_eq!(
+            pin(instructions(false)),
+            "c09a36f0fdaf9ce31c1adc940d3e9e36ed93144a6bd80bc30376b01182be7c64"
+        );
+    }
+
+    #[test]
+    fn default_access_instructions_are_unchanged() {
+        for (message, expected) in [
+            (
+                "Open Desktop setup to allow Accessibility",
+                "Open Desktop setup to allow Accessibility for this copy of Hover.",
+            ),
+            (
+                "Open Desktop setup to allow Input Monitoring",
+                "Open Desktop setup to allow Input Monitoring for this copy of Hover.",
+            ),
+            (
+                "Enable screen access",
+                "Enable screen access in Hover's Desktop setup.",
+            ),
+            (
+                "Screen capture unavailable",
+                "Allow Screen Recording for this copy of Hover.",
+            ),
+        ] {
+            let error = anyhow::anyhow!(message);
+            assert_eq!(access_error("inspect_screen", &error).unwrap().1, expected);
+        }
+    }
+}
