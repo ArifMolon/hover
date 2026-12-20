@@ -1529,7 +1529,15 @@ async fn main_model(
     axum::Json(body): axum::Json<Value>,
 ) -> axum::Json<Value> {
     let prompt = body["messages"].to_string();
-    calls.lock().unwrap().push(("model", prompt.clone()));
+    // The request as asked: the words after "Request: " in the last message.
+    let messages = body["messages"].as_array().unwrap();
+    let last = messages.last().unwrap()["content"]
+        .as_str()
+        .unwrap_or_default();
+    let asked = last
+        .rsplit_once("Request: ")
+        .map_or(last, |(_, words)| words);
+    calls.lock().unwrap().push(("model", asked.to_owned()));
     let content = if prompt.contains("temizle") || prompt.contains("gözden geçir") {
         "```json\n{\"owner\":\"honcho\",\"op\":\"read\"}\n```"
     } else {
@@ -1588,12 +1596,14 @@ fn runtime_with_models(reflex: bool) -> (Runtime, Events, tempfile::TempDir, Cal
     *rt.keys.get_mut().unwrap() = keys;
     (rt, events, dir, calls)
 }
-fn calls_for(calls: &Calls, kind: &str, marker: &str) -> usize {
+/// How often a service was asked these exact words. The call log is shared
+/// by every test in this file, so each test uses its own sentences.
+fn calls_for(calls: &Calls, kind: &str, said: &str) -> usize {
     calls
         .lock()
         .unwrap()
         .iter()
-        .filter(|(k, text)| *k == kind && text.contains(marker))
+        .filter(|(k, text)| *k == kind && text == said)
         .count()
 }
 
@@ -1615,8 +1625,8 @@ async fn an_unsure_spoken_read_is_decided_by_decision_two() {
         (&route["by"], &route["name"]),
         (&json!("model"), &json!("decision 2"))
     );
-    assert_eq!(calls_for(&calls, "memory", "tercihlerimi gözden"), 1);
-    assert_eq!(calls_for(&calls, "model", "tercihlerimi gözden"), 0);
+    assert_eq!(calls_for(&calls, "memory", said), 1);
+    assert_eq!(calls_for(&calls, "model", said), 0);
 
     // The voice model's own source answers first, and costs no model call.
     let (mut rt, events, _dir, calls) = runtime_with_models(true);
@@ -1632,7 +1642,7 @@ async fn an_unsure_spoken_read_is_decided_by_decision_two() {
         events_named(&events, "memory_route")[0]["name"],
         "tool hint"
     );
-    assert_eq!(calls_for(&calls, "memory", "ödev notlarını"), 0);
+    assert_eq!(calls_for(&calls, "memory", said), 0);
 }
 
 /// Decision 2 off, or not sure: the main model answers in JSON. Decision 2
@@ -1651,8 +1661,8 @@ async fn the_main_model_answers_when_decision_two_cannot() {
         events_named(&events, "memory_route")[0]["name"],
         "main model"
     );
-    assert_eq!(calls_for(&calls, "memory", "hobi tercihlerimi"), 0);
-    assert_eq!(calls_for(&calls, "model", "hobi tercihlerimi"), 1);
+    assert_eq!(calls_for(&calls, "memory", said), 0);
+    assert_eq!(calls_for(&calls, "model", said), 1);
 
     // On, but not sure: the main model is asked after it.
     let (mut rt, events, _dir, calls) = runtime_with_models(true);
@@ -1666,8 +1676,8 @@ async fn the_main_model_answers_when_decision_two_cannot() {
         events_named(&events, "memory_route")[0]["name"],
         "main model"
     );
-    assert_eq!(calls_for(&calls, "memory", "eski adresimi"), 1);
-    assert_eq!(calls_for(&calls, "model", "eski adresimi"), 1);
+    assert_eq!(calls_for(&calls, "memory", said), 1);
+    assert_eq!(calls_for(&calls, "model", said), 1);
 
     // Sure it is not memory: the chain ends there.
     let (rt, _events, _dir, calls) = runtime_with_models(true);
@@ -1675,8 +1685,8 @@ async fn the_main_model_answers_when_decision_two_cannot() {
     reflexdesk::tools::client_tool(&rt, "recall_memory", json!({"query":said}))
         .await
         .unwrap();
-    assert_eq!(calls_for(&calls, "memory", "taslağı ayıkla"), 1);
-    assert_eq!(calls_for(&calls, "model", "taslağı ayıkla"), 0);
+    assert_eq!(calls_for(&calls, "memory", said), 1);
+    assert_eq!(calls_for(&calls, "model", said), 0);
 }
 
 /// A typed request Decision 2 reads as a memory intent, in words the rules
@@ -1713,14 +1723,15 @@ async fn a_memory_intent_routes_the_original_words_through_the_chain() {
         .await
         .unwrap();
     // The words as said, not the rewrite "recall …".
-    let memory: Vec<String> = calls
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(kind, text)| *kind == "memory" && text.contains("iş tercihlerimi"))
-        .map(|(_, text)| text.clone())
-        .collect();
-    assert_eq!(memory, [said]);
+    assert_eq!(calls_for(&calls, "memory", said), 1);
+    assert_eq!(
+        calls_for(
+            &calls,
+            "memory",
+            &format!("recall {}", said.trim_end_matches('.'))
+        ),
+        0
+    );
     assert_eq!(asked(&sources), ["honcho"]);
     assert_eq!(
         reply["trace"]["memory"],
