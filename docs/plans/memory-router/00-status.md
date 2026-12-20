@@ -11,7 +11,7 @@
 - [x] 05 classifier chain (blocked by 01)
 - [x] 06 rules full coverage, thresholds (blocked by 01)
 - [ ] 07 forget with card (blocked by 03, 06)
-- [ ] 08 row 60, voice receipt, docs (blocked by 03, 06)
+- [x] 08 row 60, voice receipt, docs (blocked by 03, 06)
 ## Waits on Arif
 ## Assumptions
 - No `documents` (PDF) source: Arif cancelled the PDF work (my-docs/grills/sohi-pdf-reader.md).
