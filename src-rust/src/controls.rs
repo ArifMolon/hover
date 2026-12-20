@@ -158,12 +158,19 @@ pub fn direct_shortcut(input: &str) -> Option<DirectShortcut> {
         _ => None,
     }
 }
+/// The conversational openers `command` removes, the product's name among them.
+fn lead_words(brand: &str) -> Regex {
+    Regex::new(&format!(
+        r"(?i)^(?:(?:yeah|yep|okay|ok|alright|hey {name}|{name}|great|now|actually|please|could you|can you|would you|go ahead and|go and)[,!.]?\s+){{1,6}}",
+        name = crate::brand::heard(brand)
+    ))
+    .unwrap()
+}
+
 /// Normalize only leading conversational phrases. Preserve the original
 /// spelling and case of the artwork prompt or headline.
 pub(crate) fn command(input: &str) -> &str {
-    static LEAD: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^(?:(?:yeah|yep|okay|ok|alright|hey hover|hover|great|now|actually|please|could you|can you|would you|go ahead and|go and)[,!.]?\s+){1,6}").unwrap()
-    });
+    static LEAD: LazyLock<Regex> = LazyLock::new(|| lead_words(crate::brand::NAME));
     let raw = crate::utterance::lead(input)
         .trim_end_matches(['.', '!', '?'])
         .trim_end();
@@ -500,5 +507,26 @@ mod procedure_tests {
             })
         ));
         assert!(direct_shortcut("delete all files").is_none());
+    }
+}
+
+#[cfg(test)]
+mod brand_tests {
+    use super::*;
+
+    #[test]
+    fn a_command_may_open_with_the_brand_or_hover() {
+        let sohi = lead_words("Sohi");
+        for said in [
+            "Sohi, mute",
+            "hey sohi mute",
+            "Hover, mute",
+            "hey hover mute",
+        ] {
+            assert_eq!(sohi.find(said).map(|m| &said[m.end()..]), Some("mute"));
+        }
+        assert!(!lead_words("Hover").is_match("Sohi, mute"));
+        let said = format!("hey {} mute", crate::brand::NAME);
+        assert_eq!(command(&said), "mute");
     }
 }

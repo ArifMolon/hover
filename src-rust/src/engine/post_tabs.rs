@@ -1,5 +1,5 @@
 use super::*;
-use crate::brand::brand;
+use crate::brand::{brand, heard};
 use crate::{
     navigation,
     platform::{BrowserLink, BrowserPage},
@@ -127,22 +127,37 @@ pub(super) struct CloseRequest {
     browser: Option<String>,
 }
 
-pub(super) fn close_request(goal: &str) -> Option<CloseRequest> {
-    static EXPLICIT: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"^close (?:all (?:of )?)?(?:the |those |these )?tabs (?:that )?(?:you|hover|it) (?:just |recently )?opened(?: (?:just now|earlier))?$").unwrap()
-    });
-    static RECENT: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(concat!(
+/// "close the tabs you opened": the user says outright who opened them.
+fn explicit_pattern(brand: &str) -> regex::Regex {
+    regex::Regex::new(&format!(
+        r"^close (?:all (?:of )?)?(?:the |those |these )?tabs (?:that )?(?:you|{}|it) (?:just |recently )?opened(?: (?:just now|earlier))?$",
+        heard(brand)
+    ))
+    .unwrap()
+}
+
+/// Every wording for the tabs of an earlier step.
+fn recent_pattern(brand: &str) -> regex::Regex {
+    regex::Regex::new(&format!(
+        concat!(
             r"^close (?:only )?(?:all (?:of )?)?(?:the |those |these )?(?:",
             r"(?:(?:newly|recently|just) )?opened tabs|",
-            r"(?:new )?tabs (?:(?:that )?(?:(?:you|hover|it|we|were|got) )?(?:just |recently )?opened",
-            r"(?: (?:just now|earlier|by (?:you|hover)|(?:during|in|by|from) (?:the )?(?:last|previous) (?:task|request|step|action|turn)))?|",
+            r"(?:new )?tabs (?:(?:that )?(?:(?:you|{name}|it|we|were|got) )?(?:just |recently )?opened",
+            r"(?: (?:just now|earlier|by (?:you|{name})|(?:during|in|by|from) (?:the )?(?:last|previous) (?:task|request|step|action|turn)))?|",
             r"from (?:earlier|(?:the )?(?:last|previous) (?:task|request|step|action|turn)))",
             r")(?: (?:for|from|on) (?:the |those |these )?(?:(?:feed|current|source|original|selected|unpinned|non[- ]pinned) )*",
             r"(?:posts?|links?|articles?|pages?|results?|feed|stories|site))?",
             r"(?: in (?:the )?(?:same|original|current|source) (?:browser )?window)?$"
-        )).unwrap()
-    });
+        ),
+        name = heard(brand)
+    ))
+    .unwrap()
+}
+
+pub(super) fn close_request(goal: &str) -> Option<CloseRequest> {
+    static EXPLICIT: LazyLock<regex::Regex> =
+        LazyLock::new(|| explicit_pattern(crate::brand::NAME));
+    static RECENT: LazyLock<regex::Regex> = LazyLock::new(|| recent_pattern(crate::brand::NAME));
     static PRESERVE_OTHERS: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(concat!(
             r"[,\s]+(?:(?:and|while)\s+)?(?:leav(?:e|ing)|keep(?:ing)?|preserv(?:e|ing))\s+(?:the\s+)?",
@@ -1296,5 +1311,25 @@ mod tests {
         ] {
             assert!(requested(goal).is_none(), "{goal}");
         }
+    }
+}
+
+#[cfg(test)]
+mod brand_tests {
+    use super::*;
+
+    #[test]
+    fn opened_tabs_may_be_credited_to_the_brand_or_hover() {
+        for name in ["sohi", "hover"] {
+            let said = format!("close the tabs {name} opened");
+            assert!(explicit_pattern("Sohi").is_match(&said), "{said}");
+            for said in [said, format!("close the tabs opened by {name}")] {
+                assert!(recent_pattern("Sohi").is_match(&said), "{said}");
+            }
+        }
+        assert!(!explicit_pattern("Hover").is_match("close the tabs sohi opened"));
+        assert!(!recent_pattern("Hover").is_match("close the tabs opened by sohi"));
+        let said = format!("Close the tabs {} opened.", crate::brand::NAME);
+        assert_eq!(close_request(&said).map(|r| r.explicit), Some(true));
     }
 }

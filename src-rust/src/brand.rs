@@ -11,9 +11,19 @@ pub(crate) use brand;
 
 pub const NAME: &str = brand!();
 
+/// A regex group for what a user may call the product: `brand`, or Hover, in
+/// any case. Every matcher on user input takes the name from here.
+pub(crate) fn heard(brand: &str) -> String {
+    if brand.eq_ignore_ascii_case("hover") {
+        "(?i:hover)".into()
+    } else {
+        format!("(?i:hover|{})", regex::escape(brand))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::NAME;
+    use super::{heard, NAME};
     use regex::Regex;
 
     /// The source without its tests and comment lines, with each
@@ -158,5 +168,17 @@ mod tests {
             }
         }
         assert_eq!(senders, 3);
+    }
+
+    #[test]
+    fn a_user_may_call_the_product_by_its_brand_or_hover() {
+        let heard_in = |brand: &str| Regex::new(&format!("^{}$", heard(brand))).unwrap();
+        for said in ["hover", "Hover", "sohi", "SOHI"] {
+            assert!(heard_in("Sohi").is_match(said), "{said}");
+        }
+        assert!(!heard_in("Hover").is_match("sohi"));
+        let odd = heard_in("S.o+hi");
+        assert!(odd.is_match("s.o+hi") && odd.is_match("hover"));
+        assert!(!odd.is_match("Sxoohi"));
     }
 }

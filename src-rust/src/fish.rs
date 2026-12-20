@@ -530,4 +530,11 @@ mod brand_tests {
         }
         assert!(!request_pattern("Hover").is_match("use my voice in Sohi"));
     }
+
+    #[test]
+    fn a_brand_with_regex_characters_is_read_literally() {
+        let odd = request_pattern("S.o+hi");
+        assert!(odd.is_match("use my voice in S.o+hi"));
+        assert!(!odd.is_match("use my voice in Sxoohi"));
+    }
 }

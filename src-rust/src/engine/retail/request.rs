@@ -48,9 +48,15 @@ static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
 static BROWSER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:in|using|with|on|via)\s+(?:the\s+)?(?:google\s+chrome|safari|chrome|edge|firefox|brave)\b").unwrap()
 });
-static START: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:(?:please|could you|can you|would you|sure|ok(?:ay)?|yeah|hey hover|go ahead|go|open(?: up)?|visit|find|look (?:up|for|at)|recommend|suggest|pick|choose|compare|search|shop|research|check out|show|me|for|on|over|to|at|in|and|from|onto|out|what(?:'s| is)|which|the|a|an|some|good|great|best|highly rated|top[- ]rated|top|solid|reliable|affordable|cheap|new|pair of|value|decent|really|quality)\b[\s,]*)+").unwrap()
-});
+static START: LazyLock<Regex> = LazyLock::new(|| start_pattern(crate::brand::NAME));
+/// The words ahead of the product in a shopping request.
+fn start_pattern(brand: &str) -> Regex {
+    Regex::new(&format!(
+        r"(?i)^(?:(?:please|could you|can you|would you|sure|ok(?:ay)?|yeah|hey {}|go ahead|go|open(?: up)?|visit|find|look (?:up|for|at)|recommend|suggest|pick|choose|compare|search|shop|research|check out|show|me|for|on|over|to|at|in|and|from|onto|out|what(?:'s| is)|which|the|a|an|some|good|great|best|highly rated|top[- ]rated|top|solid|reliable|affordable|cheap|new|pair of|value|decent|really|quality)\b[\s,]*)+",
+        crate::brand::heard(brand)
+    ))
+    .unwrap()
+}
 static TAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:\s+(?:at|on|in|for|from|via|to|off|please|online|site|the website|website|store|and|then|canada|right now))+$|\s+(?:(?:and\s+)?(?:then )?(?:open|read|check|show|compare|pick|choose|give|tell|look at)\b|with (?:good|great|the best|strong|at least \d+) reviews?\b|sorted by\b).*$").unwrap()
 });
@@ -208,5 +214,19 @@ mod tests {
         ] {
             assert!(Request::parse(goal).is_none(), "{goal}");
         }
+    }
+
+    #[test]
+    fn a_shopping_request_may_open_with_the_brand_or_hover() {
+        let sohi = start_pattern("Sohi");
+        for said in ["Hey Sohi, webcam", "hey hover webcam"] {
+            assert_eq!(sohi.replace(said, ""), "webcam", "{said}");
+        }
+        assert_eq!(
+            start_pattern("Hover").replace("hey sohi webcam", ""),
+            "hey sohi webcam"
+        );
+        let said = format!("Hey {}, find a webcam at Best Buy", crate::brand::NAME);
+        assert_eq!(Request::parse(&said).unwrap().term, "webcam");
     }
 }
