@@ -31,4 +31,6 @@ pub mod voice;
 pub mod workspace;
 
 pub mod taught_flow;
+pub mod taught_flow_plan;
+pub mod taught_flow_run;
 pub mod workflow;
