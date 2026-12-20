@@ -8,7 +8,7 @@
 - [x] 01 tracer bullet: Myra pack builds, own data folder, tenant settings from a fixture admin, status row
 - [x] 02 permissions + patient-text gate (a075417; review fixes in, report my-docs/reports/myra-02.md)
 - [x] 03 HTTP MCP source with OAuth (e8b72c0, bde7529; two review rounds; live sign-in waits on a1, a2)
-- [ ] 04 typed chat uses read-only source tools (blocked by 03; coordinate with sohi-orchestration)
+- [x] 04 typed chat uses read-only source tools (cea7982; two review rounds; live question waits on a1)
 - [ ] 05 Kommo work with a card per change (blocked by 02)
 - [x] 06 WhatsApp modes A and B (83bc9d3; two review rounds; live checks wait on Arif)
 - [ ] 07 WhatsApp mode C list grant + daily cap (blocked by 06)
