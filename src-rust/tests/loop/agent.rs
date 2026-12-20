@@ -409,6 +409,8 @@ struct Scenario {
 }
 impl Scenario {
     fn new(d: Device, moves: Vec<AgentMove>, p: Prefs) -> Self {
+        // Never start the MCP servers this computer lists.
+        reflexdesk::sources::use_none();
         let dir = tempfile::tempdir().unwrap();
         let d = Arc::new(d);
         let plan = Arc::new(Script {
