@@ -493,7 +493,7 @@ async fn a_card_number_across_a_cut_never_reaches_the_reply() {
             put(root.path(), file, &format!("{title}{line}"));
             let reply = recall_files(root.path(), source).await;
             assert!(
-                !reply.to_string().contains("4111"),
+                !leaks_card(&reply.to_string()),
                 "{source} {in_reply}: {reply}"
             );
         }
@@ -684,7 +684,7 @@ async fn every_outside_source_keeps_a_secret_out_of_the_reply() {
     }
     for name in outside {
         let reply = rt.recall_memory("walrus", Some(name)).await.unwrap();
-        assert!(!reply.to_string().contains("4111"), "{name}: {reply}");
+        assert!(!leaks_card(&reply.to_string()), "{name}: {reply}");
         assert!(
             bodies(&reply).iter().any(|b| b.contains("walrus clean")),
             "{name} found nothing: {reply}"
@@ -930,4 +930,19 @@ async fn a_note_with_writing_off_or_no_vault_stays_on_the_device() {
     elsewhere.refresh();
     assert!(elsewhere.save("# A\nb").await.is_err());
     assert_eq!(names_in(&root.path().join("my-brain")), [".obsidian"]);
+}
+
+/// The test card's first group, alone, not digits inside a longer number
+/// such as a nanosecond timestamp.
+fn leaks_card(text: &str) -> bool {
+    regex::Regex::new(r"(^|\D)4111(\D|$)")
+        .unwrap()
+        .is_match(text)
+}
+
+#[test]
+fn leaks_card_ignores_digits_inside_longer_numbers() {
+    assert!(!leaks_card(r#"{"at":"641112305"}"#));
+    assert!(leaks_card("walrus xx 4111 11"));
+    assert!(leaks_card("4111"));
 }
