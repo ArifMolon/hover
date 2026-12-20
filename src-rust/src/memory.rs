@@ -8,6 +8,7 @@ use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
 mod act;
 pub mod bound;
+pub mod classify;
 pub mod honcho;
 mod local;
 pub mod obsidian;

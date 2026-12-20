@@ -1012,13 +1012,25 @@ fn taught<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
 }
 /// The words are routed; the model's `source` is a hint a rule overrides.
 fn recall<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
-    use crate::memory::route::{Context, NoModel, Owner};
+    use crate::memory::{
+        classify::Chain,
+        route::{Context, Op, Owner},
+    };
     Box::pin(async move {
         let ctx = Context {
             hint: r.args["source"].as_str().and_then(Owner::parse),
             ..Default::default()
         };
-        rt.handle_memory(r.input, ctx, &NoModel).await
+        // What the rules leave unsure: the source hint, Decision 2, the main model.
+        let (k, p) = (rt.secrets(), rt.preferences());
+        let session = crate::engine::Session {
+            http: &rt.http,
+            k: &k,
+            p: &p,
+            store: &rt.store,
+        };
+        let chain = Chain::voice(&session, Op::Read);
+        rt.handle_memory(r.input, ctx, &chain).await
     })
 }
 fn inspect<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {

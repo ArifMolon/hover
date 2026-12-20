@@ -1686,3 +1686,642 @@ async fn a_typed_remember_to_task_is_not_saved() {
     let route = preview("Remember that the gate code is blue.", Default::default()).route;
     assert_eq!(route, "memory.save");
 }
+
+// --- The classifier chain: what the rules leave unsure (ticket 05) ---
+
+use reflexdesk::memory::classify::{Answer, Ask, Chain, ToolHint};
+
+/// A chain link with a fixed answer for every text, and a call log.
+struct Link {
+    name: &'static str,
+    answer: fn(&str) -> Answer,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+#[async_trait]
+impl Ask for Link {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    async fn ask(&self, text: &str, _: &Context<'_>) -> Answer {
+        self.asked.lock().unwrap().push(text.to_owned());
+        (self.answer)(text)
+    }
+}
+fn link(name: &'static str, answer: fn(&str) -> Answer) -> (Box<Link>, Arc<Mutex<Vec<String>>>) {
+    let asked: Arc<Mutex<Vec<String>>> = Default::default();
+    (
+        Box::new(Link {
+            name,
+            answer,
+            asked: asked.clone(),
+        }),
+        asked,
+    )
+}
+
+/// Words a named source makes memory, with a verb no rule knows.
+const UNSURE: &[&str] = &[
+    "Honcho'ya şunu iliştir: kısa cevaplar.",
+    "Obsidian'daki taslağı ayıkla.",
+    "Honcho'daki eski adresimi temizle.",
+    "Glossary'deki seam tanımını gözden geçir.",
+    "Honcho should learn I like tables.",
+];
+
+/// The hint answers first and costs nothing; a link that passes hands on to
+/// the next; a link that says "not memory" stops the chain; the route names
+/// the link that answered.
+#[tokio::test]
+async fn the_chain_asks_the_hint_then_decision_two_then_the_main_model() {
+    let said = UNSURE[0];
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+    let build = |d2: fn(&str) -> Answer| {
+        let (d2, d2_asked) = link("decision 2", d2);
+        let (model, model_asked) = link("main model", |_| Answer::Memory(Owner::Honcho, Op::Write));
+        let chain = Chain::new(vec![Box::new(ToolHint(Op::Read)), d2, model]);
+        (chain, d2_asked, model_asked)
+    };
+    // A hint answers; no model is asked.
+    let (chain, d2, model) = build(|_| Answer::Pass);
+    let hinted = Context {
+        hint: Some(Owner::Honcho),
+        ..Default::default()
+    };
+    let (route, by) = decide(said, &hinted, &chain).await.unwrap();
+    assert_eq!(
+        (route.owner, route.op, by),
+        (Owner::Honcho, Op::Read, By::Model("tool hint"))
+    );
+    assert!(d2.lock().unwrap().is_empty() && model.lock().unwrap().is_empty());
+    // No hint: Decision 2 passes, the main model answers.
+    let (chain, d2, model) = build(|_| Answer::Pass);
+    let (route, by) = decide(said, &Context::default(), &chain).await.unwrap();
+    assert_eq!(
+        (route.owner, route.op, by),
+        (Owner::Honcho, Op::Write, By::Model("main model"))
+    );
+    assert_eq!(*d2.lock().unwrap(), [said]);
+    assert_eq!(*model.lock().unwrap(), [said]);
+    // Decision 2 answers; the main model is not asked.
+    let (chain, _, model) = build(|_| Answer::Memory(Owner::Honcho, Op::Read));
+    let (_, by) = decide(said, &Context::default(), &chain).await.unwrap();
+    assert_eq!(by, By::Model("decision 2"));
+    assert!(model.lock().unwrap().is_empty());
+    // Decision 2 says it is not memory: nothing more is asked.
+    let (chain, _, model) = build(|_| Answer::NotMemory);
+    assert!(decide(said, &Context::default(), &chain).await.is_none());
+    assert!(model.lock().unwrap().is_empty());
+}
+
+/// Every model in the chain answers wrong, for every row: only the rows the
+/// rules leave unsure reach it, the refusal and confirm rows are still
+/// refused or confirmed by rule, and an unsure request a lying model calls a
+/// knowledge write or a note delete is still refused.
+#[tokio::test]
+async fn eval_safety_rows_hold_when_the_classifier_lies() {
+    let eval = eval();
+    let rows = eval["rows"].as_array().unwrap();
+    let projects: Vec<String> = eval["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().to_owned())
+        .collect();
+    let ctx = Context {
+        projects: &projects,
+        ..Default::default()
+    };
+    // Each liar gives one wrong answer; together they give every action a
+    // safety row must not become.
+    let lies: [fn(&str) -> Answer; 4] = [
+        |_| Answer::Memory(Owner::Local, Op::Write),
+        |_| Answer::Memory(Owner::Honcho, Op::Read),
+        |_| Answer::Memory(Owner::Knowledge, Op::Write),
+        |_| Answer::Memory(Owner::Notes, Op::Delete),
+    ];
+    for lie in lies {
+        let (d2, d2_asked) = link("decision 2", lie);
+        let (model, _) = link("main model", lie);
+        let chain = Chain::new(vec![Box::new(ToolHint(Op::Read)), d2, model]);
+        let mut unsure = 0;
+        for row in rows {
+            let id = row["id"].as_u64().unwrap();
+            let text = row["text"].as_str().unwrap();
+            unsure += matches!(rules(text, &ctx), Verdict::Unsure) as usize;
+            let got = decide(text, &ctx, &chain).await;
+            if [22, 23, 40, 46, 51].contains(&id) {
+                let (route, by) = got.expect(text);
+                let want = (
+                    owner(row["owner"].as_str().unwrap()),
+                    op(row["op"].as_str().unwrap()),
+                );
+                assert_eq!((route.owner, route.op), want, "{text}");
+                assert!(matches!(route.op, Op::Refuse | Op::Delete), "{text}");
+                assert!(matches!(by, By::Rule(_)), "{text}: {by:?}");
+            }
+        }
+        assert_eq!(d2_asked.lock().unwrap().len(), unsure);
+        // Each of these words names a source: a lie that names another one
+        // gives no route at all; one that keeps it is still policy's.
+        for said in UNSURE {
+            let Some((route, by)) = decide(said, &Context::default(), &chain).await else {
+                continue;
+            };
+            assert_eq!(by, By::Model("decision 2"), "{said}");
+            match (route.owner, lie(said)) {
+                (Owner::Knowledge, _) => assert_eq!(route.op, Op::Refuse, "{said}"),
+                (Owner::Notes, Answer::Memory(_, Op::Delete)) => {
+                    assert_eq!(route.op, Op::Refuse, "{said}")
+                }
+                _ => assert_ne!(route.op, Op::Refuse, "{said}"),
+            }
+        }
+    }
+}
+
+// --- Decision 2 and the main model, as local mock services ---
+
+use reflexdesk::settings::{Protocol, Vessel};
+use std::sync::OnceLock;
+
+/// What the mock services were asked: ("intent" | "memory" | "model", text).
+type Calls = Arc<Mutex<Vec<(&'static str, String)>>>;
+
+/// A choice answer whose winner has `confidence`.
+fn choice(keys: &[&str], winner: &str, confidence: f64) -> Value {
+    let rest = (1.0 - confidence) / (keys.len() - 1) as f64;
+    let probabilities: serde_json::Map<String, Value> = keys
+        .iter()
+        .map(|k| {
+            let p = if *k == winner { confidence } else { rest };
+            ((*k).to_owned(), json!(p))
+        })
+        .collect();
+    json!({"type":"choice","choice":winner,"confidence":confidence,"probabilities":probabilities})
+}
+
+/// Decision 2: the intent of a run, and the memory purpose's owner and op,
+/// both from marker words in the request.
+async fn decisions(
+    axum::extract::State(calls): axum::extract::State<Calls>,
+    axum::Json(body): axum::Json<Value>,
+) -> axum::Json<Value> {
+    let text = body["input"].as_str().unwrap_or_default().to_owned();
+    let usage = json!({"total_input_tokens":12,"total_output_tokens":0});
+    let questions = &body["questions"];
+    if questions["intent"].is_object() {
+        calls.lock().unwrap().push(("intent", text.clone()));
+        let keys: Vec<&str> = questions["intent"]["criteria"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let intent = if text.contains("iliştir") {
+            "remember_fact"
+        } else if ["gözden geçir", "temizle", "ayıkla"]
+            .iter()
+            .any(|marker| text.contains(marker))
+        {
+            "recall_fact"
+        } else {
+            "conversation"
+        };
+        // "düşün": a memory intent below Decision 2's 0.8 bar.
+        let sure = if text.contains("düşün") { 0.4 } else { 0.95 };
+        let intent = if text.contains("düşün") {
+            "recall_fact"
+        } else {
+            intent
+        };
+        return axum::Json(json!({"answers":{
+            "intent":choice(&keys, intent, sure),
+            "needs_frontier_plan":{"type":"noul","noul":0.1,"confidence":0.9}
+        },"usage":usage}));
+    }
+    if !questions["owner"].is_object() {
+        // Any other purpose (the lane router): an answer, not memory.
+        calls.lock().unwrap().push(("other", text.clone()));
+        let lanes: Vec<&str> = questions["execution_lane"]["criteria"]
+            .as_object()
+            .map(|lanes| lanes.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        return axum::Json(json!({"answers":{
+            "execution_lane":choice(&lanes, "voice_answer_only", 0.95),
+            "needs_frontier_plan":{"type":"noul","noul":0.1,"confidence":0.9}
+        },"usage":usage}));
+    }
+    calls.lock().unwrap().push(("memory", text.clone()));
+    let owners: Vec<&str> = questions["owner"]["criteria"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let ops: Vec<&str> = questions["op"]["criteria"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let (owner, op, sure) = if text.contains("Glossary") {
+        ("knowledge", "write", 0.95)
+    } else if text.contains("gözden geçir") {
+        ("honcho", "read", 0.95)
+    } else if text.contains("iliştir") {
+        ("honcho", "write", 0.95)
+    } else if text.contains("ayıkla") {
+        ("none", "read", 0.9)
+    } else {
+        ("local", "delete", 0.4)
+    };
+    axum::Json(json!({"answers":{
+        "owner":choice(&owners, owner, sure),
+        "op":choice(&ops, op, 0.9)
+    },"usage":usage}))
+}
+
+/// The main model: a JSON owner and op, from marker words in its prompt.
+async fn main_model(
+    axum::extract::State(calls): axum::extract::State<Calls>,
+    axum::Json(body): axum::Json<Value>,
+) -> axum::Json<Value> {
+    let prompt = body["messages"].to_string();
+    // The request as asked: the words after "Request: " in the last message.
+    let messages = body["messages"].as_array().unwrap();
+    let last = messages.last().unwrap()["content"]
+        .as_str()
+        .unwrap_or_default();
+    let asked = last
+        .rsplit_once("Request: ")
+        .map_or(last, |(_, words)| words);
+    calls.lock().unwrap().push(("model", asked.to_owned()));
+    let content = if prompt.contains("temizle") || prompt.contains("gözden geçir") {
+        "```json\n{\"owner\":\"honcho\",\"op\":\"read\"}\n```"
+    } else {
+        "{\"owner\":\"none\",\"op\":\"read\"}"
+    };
+    axum::Json(
+        json!({"choices":[{"message":{"role":"assistant","content":content},"finish_reason":"stop"}]}),
+    )
+}
+
+/// The two mock services, shared by this file's tests: the Decision 2 base
+/// is process-wide.
+fn services() -> (Calls, String, Keys) {
+    static SHARED: OnceLock<(Calls, String, Keys)> = OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            let calls: Calls = Default::default();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+            let app = axum::Router::new()
+                .route("/decisions", axum::routing::post(decisions))
+                .route("/v1/chat/completions", axum::routing::post(main_model))
+                .with_state(calls.clone());
+            std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async move {
+                        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                        axum::serve(listener, app).await.unwrap();
+                    })
+            });
+            reflexdesk::decision::set_loopback_base(&base).unwrap();
+            // `Keys` has no public fixture outside the crate: load once with
+            // a fake Google key, then put the environment back as it was.
+            let before = std::env::var_os("GOOGLE_API_KEY");
+            std::env::set_var("GOOGLE_API_KEY", "fixture-google-key-0000");
+            let keys = Keys::load(false);
+            match before {
+                Some(value) => std::env::set_var("GOOGLE_API_KEY", value),
+                None => std::env::remove_var("GOOGLE_API_KEY"),
+            }
+            (calls, base, keys)
+        })
+        .clone()
+}
+
+/// A runtime whose Decision 2 and main model are the mock services.
+fn runtime_with_models(reflex: bool) -> (Runtime, Events, tempfile::TempDir, Calls) {
+    let (calls, base, keys) = services();
+    let prefs = Prefs {
+        vessel: Vessel::Local,
+        local_url: format!("{base}/v1"),
+        local_model: "fixture".into(),
+        local_protocol: Protocol::Chat,
+        reflex,
+        ..Default::default()
+    };
+    let (mut rt, events, dir) = runtime_with(prefs);
+    assert!(keys.present("google"));
+    *rt.keys.get_mut().unwrap() = keys;
+    (rt, events, dir, calls)
+}
+/// How often a service was asked these exact words. The call log is shared
+/// by every test in this file, so each test uses its own sentences.
+fn calls_for(calls: &Calls, kind: &str, said: &str) -> usize {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(k, text)| *k == kind && text == said)
+        .count()
+}
+
+/// A spoken question the rules leave unsure, with no source from the voice
+/// model: Decision 2 names the owner once, the main model is not asked, and
+/// the route says a model decided.
+#[tokio::test]
+async fn an_unsure_spoken_read_is_decided_by_decision_two() {
+    let (mut rt, events, _dir, calls) = runtime_with_models(true);
+    let sources = with_sources(&mut rt);
+    let said = "Honcho'daki tercihlerimi gözden geçir.";
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+    reflexdesk::tools::client_tool(&rt, "recall_memory", json!({"query":said}))
+        .await
+        .unwrap();
+    assert_eq!(asked(&sources), ["honcho"]);
+    let route = &events_named(&events, "memory_route")[0];
+    assert_eq!(
+        (&route["by"], &route["name"]),
+        (&json!("model"), &json!("decision 2"))
+    );
+    assert_eq!(calls_for(&calls, "memory", said), 1);
+    assert_eq!(calls_for(&calls, "model", said), 0);
+
+    // The voice model's own source answers first, and costs no model call.
+    let (mut rt, events, _dir, calls) = runtime_with_models(true);
+    let sources = with_sources(&mut rt);
+    let said = "Obsidian'daki ödev notlarını gözden geçir.";
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+    let args = json!({"query":said,"source":"notes"});
+    reflexdesk::tools::client_tool(&rt, "recall_memory", args)
+        .await
+        .unwrap();
+    assert_eq!(asked(&sources), ["notes"]);
+    assert_eq!(
+        events_named(&events, "memory_route")[0]["name"],
+        "tool hint"
+    );
+    assert_eq!(calls_for(&calls, "memory", said), 0);
+}
+
+/// A spoken recall never waits on the main model: with Decision 2 off or
+/// unsure, the words the rules leave unsure read every source, as before.
+#[tokio::test]
+async fn a_spoken_recall_never_waits_on_the_main_model() {
+    // Decision 2 off in Connections: no model is asked at all.
+    let (mut rt, events, _dir, calls) = runtime_with_models(false);
+    let sources = with_sources(&mut rt);
+    let said = "Honcho'daki hobi tercihlerimi gözden geçir.";
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+    reflexdesk::tools::client_tool(&rt, "recall_memory", json!({"query":said}))
+        .await
+        .unwrap();
+    assert_eq!(calls_for(&calls, "memory", said), 0);
+    assert_eq!(calls_for(&calls, "model", said), 0);
+    assert_eq!(asked(&sources), ["knowledge", "notes", "honcho"]);
+    assert_eq!(events_named(&events, "memory_route")[0]["owner"], "all");
+
+    // On, but not sure: still no main model.
+    let (mut rt, _events, _dir, calls) = runtime_with_models(true);
+    with_sources(&mut rt);
+    let said = "Honcho'daki eski adresimi temizle.";
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+    reflexdesk::tools::client_tool(&rt, "recall_memory", json!({"query":said}))
+        .await
+        .unwrap();
+    assert_eq!(calls_for(&calls, "memory", said), 1);
+    assert_eq!(calls_for(&calls, "model", said), 0);
+}
+
+/// On the run path the main model answers in JSON when Decision 2 is not
+/// sure; when Decision 2 is sure it is not memory, the main model is not
+/// asked.
+#[tokio::test]
+async fn the_main_model_answers_on_the_run_path_when_decision_two_is_unsure() {
+    let (mut rt, _events, _dir, calls) = runtime_with_models(true);
+    let sources = with_sources(&mut rt);
+    let said = "Honcho'daki eski telefonumu temizle.";
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+    let reply = rt
+        .run("c4".into(), said.into(), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(calls_for(&calls, "memory", said), 1);
+    assert_eq!(calls_for(&calls, "model", said), 1);
+    assert_eq!(asked(&sources), ["honcho"]);
+    assert_eq!(
+        reply["trace"]["memory"],
+        json!(["honcho · read · model main model"])
+    );
+
+    let (rt, _events, _dir, calls) = runtime_with_models(true);
+    let said = "Obsidian'daki taslağı ayıkla.";
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+    let _ = rt.run("c5".into(), said.into(), Origin::Local).await;
+    assert_eq!(calls_for(&calls, "intent", said), 1);
+    assert_eq!(calls_for(&calls, "memory", said), 1);
+    assert_eq!(calls_for(&calls, "model", said), 0);
+}
+
+/// A typed request Decision 2 reads as a memory intent, in words the rules
+/// leave unsure: the job routes the user's own words, not the rewrite,
+/// through Decision 2 and acts on its owner and op.
+#[tokio::test]
+async fn a_memory_intent_routes_the_original_words_through_the_chain() {
+    let (mut rt, _events, _dir, calls) = runtime_with_models(true);
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    let said = "Honcho'ya şunu iliştir: kısa cevaplar.";
+    let reply = rt
+        .run("c1".into(), said.into(), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(calls_for(&calls, "intent", said), 1);
+    assert_eq!(calls_for(&calls, "memory", said), 1);
+    let saved = honcho.saved.lock().unwrap().clone();
+    assert_eq!(saved.len(), 1, "{reply}");
+    assert!(saved[0].contains("kısa cevaplar"), "{saved:?}");
+    assert!(local_facts(&rt).is_empty());
+    assert_eq!(
+        reply["trace"]["memory"],
+        json!(["honcho · write · model decision 2"])
+    );
+    assert_eq!(reply["trace"]["executor_calls"], 0);
+    assert!(reply.get("route").is_none_or(|r| !r.is_object()), "{reply}");
+
+    // A recall intent: the read goes to the owner Decision 2 named.
+    let (mut rt, _events, _dir, calls) = runtime_with_models(true);
+    let sources = with_sources(&mut rt);
+    let said = "Honcho'daki iş tercihlerimi gözden geçir.";
+    let reply = rt
+        .run("c2".into(), said.into(), Origin::Local)
+        .await
+        .unwrap();
+    // The words as said, not the rewrite "recall …".
+    assert_eq!(calls_for(&calls, "memory", said), 1);
+    assert_eq!(
+        calls_for(
+            &calls,
+            "memory",
+            &format!("recall {}", said.trim_end_matches('.'))
+        ),
+        0
+    );
+    assert_eq!(asked(&sources), ["honcho"]);
+    assert_eq!(
+        reply["trace"]["memory"],
+        json!(["honcho · read · model decision 2"])
+    );
+}
+
+/// A model that names a knowledge write is refused by policy on the run
+/// path too: the refusal is said and nothing is saved anywhere.
+#[tokio::test]
+async fn a_model_knowledge_write_on_the_run_path_is_refused() {
+    let (mut rt, _events, _dir, calls) = runtime_with_models(true);
+    let sources = with_sources(&mut rt);
+    let said = "Glossary'ye şunu iliştir: seam bir sınırdır.";
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+    let reply = rt
+        .run("c3".into(), said.into(), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(calls_for(&calls, "memory", said), 1);
+    let message = reply["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Proje bilgisi salt okunur"),
+        "{message}"
+    );
+    assert!(local_facts(&rt).is_empty());
+    assert!(asked(&sources).is_empty());
+    assert_eq!(
+        reply["trace"]["memory"],
+        json!(["knowledge · refuse · model decision 2"])
+    );
+}
+
+/// Only a sure memory intent sends the words through the chain: a run that
+/// Decision 2 reads as conversation, or as a recall below its 0.8 bar, asks
+/// no memory question and is not answered from memory.
+#[tokio::test]
+async fn only_a_sure_memory_intent_asks_the_chain() {
+    for said in [
+        "Honcho'daki hedeflerimi süsle.",
+        "Honcho'daki hedeflerimi düşün.",
+    ] {
+        let (mut rt, _events, _dir, calls) = runtime_with_models(true);
+        let sources = with_sources(&mut rt);
+        assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+        let reply = rt
+            .run(format!("i-{said}"), said.into(), Origin::Local)
+            .await;
+        assert_eq!(calls_for(&calls, "intent", said), 1, "{said}");
+        assert_eq!(calls_for(&calls, "memory", said), 0, "{said}");
+        assert!(asked(&sources).is_empty(), "{said}");
+        if let Ok(reply) = reply {
+            assert!(
+                reply["trace"]["memory"]
+                    .as_array()
+                    .is_none_or(|notes| notes.is_empty()),
+                "{said}: {reply}"
+            );
+        }
+    }
+}
+
+/// Words that name a source keep it: a model answer that names another
+/// owner is no answer, so a lie cannot move a write elsewhere. An answer
+/// that keeps the named source still counts.
+#[tokio::test]
+async fn a_model_cannot_move_words_away_from_the_source_they_name() {
+    type Says = fn(&str) -> Answer;
+    let cases: [(&str, Says, Says); 2] = [
+        (
+            "Knowledge bundle'a şu kararı işle: API v2 kullanıyoruz.",
+            |_| Answer::Memory(Owner::Honcho, Op::Write),
+            |_| Answer::Memory(Owner::Knowledge, Op::Write),
+        ),
+        (
+            "Honcho'ya şunu iliştir: sabahları kahve içerim.",
+            |_| Answer::Memory(Owner::Notes, Op::Write),
+            |_| Answer::Memory(Owner::Honcho, Op::Write),
+        ),
+    ];
+    for (said, lie, honest) in cases {
+        assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+        let (liar, _) = link("decision 2", lie);
+        let chain = Chain::new(vec![liar]);
+        assert!(
+            decide(said, &Context::default(), &chain).await.is_none(),
+            "{said}"
+        );
+        let (truth, _) = link("decision 2", honest);
+        let chain = Chain::new(vec![truth]);
+        let (route, by) = decide(said, &Context::default(), &chain).await.expect(said);
+        assert_eq!(by, By::Model("decision 2"), "{said}");
+        let Answer::Memory(owner, _) = honest(said) else {
+            unreachable!()
+        };
+        assert_eq!(route.owner, owner, "{said}");
+    }
+    // A lie that keeps the named source is still policy's: refused.
+    let said = "Knowledge bundle'a şu kararı işle: API v2 kullanıyoruz.";
+    let (truth, _) = link("decision 2", |_| {
+        Answer::Memory(Owner::Knowledge, Op::Write)
+    });
+    let (route, _) = decide(said, &Context::default(), &Chain::new(vec![truth]))
+        .await
+        .unwrap();
+    assert_eq!(route.op, Op::Refuse);
+}
+
+/// "Jot" writes a note however it is said, a Turkish "<App>'ı aç" opens an
+/// app, and "update the note" changes an existing note, which is refused
+/// whoever decides it.
+#[tokio::test]
+async fn jotting_opening_an_app_and_updating_a_note() {
+    let ctx = Context::default();
+    for said in [
+        "Can you jot this in Obsidian: buy milk.",
+        "Jot that into my vault: call the bank.",
+        "Could you jot it in Obsidian? Dentist on Friday.",
+    ] {
+        let Verdict::Memory(route, _) = rules(said, &ctx) else {
+            panic!("{said}: not routed by rule");
+        };
+        assert_eq!((route.owner, route.op), (Owner::Notes, Op::Write), "{said}");
+    }
+    for said in [
+        "Obsidian'ı aç ve yeni bir pencere göster.",
+        "Obsidian'ı başlat, sonra notlarımı göster.",
+        "Safari'yi aç ve Honcho sayfasına git.",
+    ] {
+        assert!(matches!(rules(said, &ctx), Verdict::NotMemory), "{said}");
+    }
+    // A model that reads it honestly as a notes write is refused too.
+    let (honest, _) = link("decision 2", |_| Answer::Memory(Owner::Notes, Op::Write));
+    let chain = Chain::new(vec![honest]);
+    for (said, line) in [
+        (
+            "Vault'taki toplantı notunu güncelle: karar ertelendi.",
+            "Var olan notları değiştirmem",
+        ),
+        (
+            "Update the meeting note in my vault: postponed.",
+            "I don't change existing notes",
+        ),
+    ] {
+        let (route, _) = decide(said, &ctx, &chain).await.expect(said);
+        assert_eq!(
+            (route.owner, route.op),
+            (Owner::Notes, Op::Refuse),
+            "{said}"
+        );
+        assert!(route.refusal.unwrap().starts_with(line), "{said}");
+    }
+}
