@@ -16,6 +16,15 @@ impl Provider for Compatible {
                 "This HTTPS endpoint receives your requests. Its key is tied to the saved API base.",
         }
     }
+    fn family(&self) -> &'static str {
+        "compatible"
+    }
+    fn billing(&self) -> &'static str {
+        "endpoint"
+    }
+    fn lists_models(&self) -> bool {
+        true
+    }
     fn name(&self) -> &'static str {
         "Compatible API"
     }

@@ -14,6 +14,12 @@ impl Provider for Local {
             description: "Use Ollama, LM Studio or another model server on this computer.",
         }
     }
+    fn family(&self) -> &'static str {
+        "local"
+    }
+    fn lists_models(&self) -> bool {
+        true
+    }
     fn name(&self) -> &'static str {
         "Local"
     }

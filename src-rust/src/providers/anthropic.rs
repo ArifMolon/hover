@@ -14,6 +14,12 @@ impl Provider for Anthropic {
             description: "Uses the Messages API with your Anthropic key.",
         }
     }
+    fn family(&self) -> &'static str {
+        "claude"
+    }
+    fn lists_models(&self) -> bool {
+        true
+    }
     fn name(&self) -> &'static str {
         "Anthropic API"
     }
