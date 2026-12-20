@@ -7,6 +7,39 @@ const clock = (ms) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 const kinds = { mechanical: "Mechanical", decision: "Decision" };
+// Text that must come back exactly as it went in (the JSON box, field values):
+// `safe` also turns en and em dashes into hyphens, which corrupts titles.
+const text = (v) =>
+  String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+const exact = (v) => text(v).replace(/"/g, "&quot;");
+const PLACEHOLDER = /\{\{\s*[\w.-]+\s*\}\}/g;
+// Anything left after the {{placeholders}} are removed is text fixed at record time.
+const isLiteral = (text) =>
+  String(text ?? "")
+    .replace(PLACEHOLDER, "")
+    .trim() !== "";
+const literal = (text) =>
+  isLiteral(text)
+    ? `<mark title="Fixed text from the recording, not a variable">${safe(text)}</mark>`
+    : `<code>${safe(text)}</code>`;
+
+function stepLine(step) {
+  const a = step.action || {};
+  const control = [
+    step.target?.role,
+    step.target?.title && `'${step.target.title}'`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  if (a.op === "type_text")
+    return `type ${literal(a.value)} into ${safe(control)}`;
+  if (a.op === "shortcut") return `press <code>${safe(a.keys)}</code>`;
+  if (a.op === "focus_app") return `open ${safe(a.app_name)}`;
+  return `click ${safe(control)}`;
+}
 
 function value(field, input) {
   if (field.kind === "boolean") return input.checked;
@@ -19,6 +52,11 @@ function value(field, input) {
 export function taughtFlows({ send, notify, protect, ask }) {
   let status = { state: "idle" },
     draft = null,
+    // What the user changed on the review card. The draft holds the form
+    // values; the JSON box is kept as text and wins only when it was edited.
+    jsonText = "",
+    jsonDirty = false,
+    touched = new Set(),
     library = null,
     timer = null,
     outcome = "";
@@ -31,6 +69,7 @@ export function taughtFlows({ send, notify, protect, ask }) {
         <span class="rec ${s}" aria-live="polite">${s === "recording" ? "● REC" : "Paused"} ${clock(status.elapsed_ms)} · ${status.events} events</span>
         <button type="button" class="soft" data-tf="${s === "recording" ? "pause" : "resume"}">${icon(s === "recording" ? "pause" : "play")} ${s === "recording" ? "Pause" : "Resume"}</button>
         <button type="button" class="primary" data-tf="stop">${icon("stop")} Stop</button>
+        ${status.recorder_stopped ? '<p class="hint" role="alert">The recorder stopped on its own. Check Accessibility and Input Monitoring for Sohi, then press Resume.</p>' : ""}
       </div>`;
     if (s === "stopped" && !draft)
       return `<form class="panel form-panel" id="tf-note">
@@ -47,10 +86,22 @@ export function taughtFlows({ send, notify, protect, ask }) {
   function review() {
     if (!draft) return "";
     const acts = draft.activities
-      .map(
-        (a, i) => `<li class="result-row workflow-row"><div>
-          <input aria-label="Activity name" data-act="${i}" data-field="name" value="${safe(a.name)}" maxlength="120">
-          <small>${safe(a.app)} · ${safe(a.purpose)}${a.tool_binding ? ` · tool ${safe(a.tool_binding.tool_name)}${a.tool_binding.irreversible ? " (asks first)" : ""}` : ` · ${a.steps.length} steps`}</small></div>
+      .map((a, i) => {
+        const steps = a.steps
+          .map(
+            (st, j) => `<li>${stepLine(st)}
+              <label class="hint"><input type="checkbox" data-step="${i}:${j}"${st.irreversible ? " checked" : ""}> asks first</label></li>`,
+          )
+          .join("");
+        const tool = a.tool_binding
+          ? Object.entries(a.tool_binding.arg_map || {})
+              .map(([k, v]) => `<li>${safe(k)}: ${literal(v)}</li>`)
+              .join("")
+          : "";
+        return `<li class="result-row workflow-row"><div>
+          <input aria-label="Activity name" data-act="${i}" data-field="name" value="${exact(a.name)}" maxlength="120">
+          <small>${safe(a.app)} · ${safe(a.purpose)}${a.tool_binding ? ` · tool ${safe(a.tool_binding.tool_name)}${a.tool_binding.irreversible ? " (asks first)" : ""}` : ` · ${a.steps.length} steps`}</small>
+          ${steps || tool ? `<ol class="taught-steps">${steps}${tool}</ol>` : ""}</div>
           <select aria-label="Activity kind" data-act="${i}" data-field="kind">${Object.entries(
             kinds,
           )
@@ -58,18 +109,18 @@ export function taughtFlows({ send, notify, protect, ask }) {
               ([k, label]) =>
                 `<option value="${k}"${a.kind === k ? " selected" : ""}>${label}</option>`,
             )
-            .join("")}</select></li>`,
-      )
+            .join("")}</select></li>`;
+      })
       .join("");
     const warnings = draft.warnings?.length
       ? `<ul class="hint">${draft.warnings.map((w) => `<li>${safe(w)}</li>`).join("")}</ul>`
       : "";
     return `<form class="panel form-panel" id="tf-review"><h2>Review the taught flow</h2>
-      <label for="tf-name">Name</label><input id="tf-name" maxlength="120" required value="${safe(draft.flow.name)}">
+      <label for="tf-name">Name</label><input id="tf-name" maxlength="120" required value="${exact(draft.flow.name)}">
       <p class="hint">${safe(draft.flow.description || "")}</p>
       ${draft.flow.inputs.length ? `<p><b>Asks for</b> ${draft.flow.inputs.map((f) => safe(f.name)).join(", ")}</p>` : ""}
       <ol class="taught-activities">${acts}</ol>${warnings}
-      <details><summary>Edit as JSON</summary><textarea id="tf-json" rows="10" spellcheck="false">${safe(JSON.stringify(draft, null, 2))}</textarea></details>
+      <details><summary>Edit as JSON</summary><textarea id="tf-json" rows="10" spellcheck="false">${text(jsonDirty ? jsonText : JSON.stringify(draft, null, 2))}</textarea></details>
       <div class="button-row"><button type="button" class="soft" data-tf="discard">Discard</button><button class="primary push">Save flow</button></div>
     </form>`;
   }
@@ -128,25 +179,51 @@ export function taughtFlows({ send, notify, protect, ask }) {
 
   async function record(action, extra = {}) {
     status = await send("record", { action, ...extra });
-    if (action === "discard") draft = null;
+    if (action === "discard") {
+      draft = null;
+      jsonDirty = false;
+      touched = new Set();
+    }
     render();
     poll();
   }
 
-  function readReview(form) {
-    const json = form.querySelector("#tf-json");
-    let next = draft;
-    if (json && json.value.trim() !== JSON.stringify(draft, null, 2).trim())
-      next = JSON.parse(json.value);
-    else {
-      next = structuredClone(draft);
-      next.flow.name = form.querySelector("#tf-name").value.trim();
-      for (const input of form.querySelectorAll("[data-act]"))
-        next.activities[Number(input.dataset.act)][input.dataset.field] =
-          input.value;
+  // The JSON box wins when it was edited; fields the user changed on the card
+  // are applied on top. Nothing is compared as text, so a title with an en dash
+  // or an ampersand survives untouched.
+  function readReview() {
+    const next = jsonDirty ? JSON.parse(jsonText) : structuredClone(draft);
+    if (!jsonDirty) return next;
+    for (const key of touched) {
+      const [kind, i, rest] = key.split(":");
+      if (kind === "name") next.flow.name = draft.flow.name;
+      else if (kind === "act" && next.activities[i])
+        next.activities[i][rest] = draft.activities[i][rest];
+      else if (kind === "step" && next.activities[i]?.steps?.[rest])
+        next.activities[i].steps[rest].irreversible =
+          draft.activities[i].steps[rest].irreversible;
     }
     return next;
   }
+
+  document.addEventListener("input", (e) => {
+    const t = e.target;
+    if (!draft || !t.closest?.("#tf-review")) return;
+    if (t.id === "tf-json") {
+      jsonText = t.value;
+      jsonDirty = true;
+    } else if (t.id === "tf-name") {
+      draft.flow.name = t.value.trim();
+      touched.add("name");
+    } else if (t.dataset.act !== undefined) {
+      draft.activities[Number(t.dataset.act)][t.dataset.field] = t.value;
+      touched.add(`act:${t.dataset.act}:${t.dataset.field}`);
+    } else if (t.dataset.step) {
+      const [i, j] = t.dataset.step.split(":").map(Number);
+      draft.activities[i].steps[j].irreversible = t.checked;
+      touched.add(`step:${i}:${j}`);
+    }
+  });
 
   async function run(form) {
     const flow = library.flows.find((f) => f.id === form.dataset.flow);
@@ -215,6 +292,9 @@ export function taughtFlows({ send, notify, protect, ask }) {
         render();
         try {
           draft = await send("record_draft", { id: status.id });
+          jsonText = "";
+          jsonDirty = false;
+          touched = new Set();
         } finally {
           outcome = "";
           render();
@@ -222,7 +302,7 @@ export function taughtFlows({ send, notify, protect, ask }) {
       });
     if (form.id === "tf-review")
       return protect(button, async () => {
-        const next = readReview(form);
+        const next = readReview();
         await send("taught_flows", { action: "save", draft: next });
         await send("record", { action: "discard" });
         draft = null;
