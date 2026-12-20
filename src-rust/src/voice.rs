@@ -65,7 +65,10 @@ fn instructions_as(brand: &str, native: bool) -> String {
 
 // Send only fixed access instructions to the speech provider. Other errors
 // can contain window names, URLs or provider details.
-fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'static str)> {
+pub(crate) fn access_error(
+    name: &str,
+    error: &anyhow::Error,
+) -> Option<(&'static str, &'static str)> {
     let message = error.to_string();
     if matches!(
         message.as_str(),
@@ -79,7 +82,7 @@ fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'st
     if !matches!(name, "inspect_screen" | "run_desktop_task") {
         return None;
     }
-    if message.starts_with("Allow Accessibility for Hover")
+    if message.starts_with(concat!("Allow Accessibility for ", brand!()))
         || message.starts_with("Open Desktop setup to allow Accessibility")
     {
         Some((
@@ -969,7 +972,11 @@ mod tests {
     use crate::{engine::Network, platform::Native, settings::Prefs};
     #[test]
     fn voice_forwards_only_known_access_failures() {
-        let blocked = anyhow::anyhow!("Allow Accessibility for Hover to read controls. You can still open apps and search the web.");
+        let blocked = anyhow::anyhow!(concat!(
+            "Allow Accessibility for ",
+            brand!(),
+            " to read controls. You can still open apps and search the web."
+        ));
         let (code, instruction) = access_error("inspect_screen", &blocked).unwrap();
         assert_eq!(code, "accessibility");
         assert!(instruction.contains("this copy"));
@@ -1245,7 +1252,7 @@ mod tests {
             assert_eq!(rt.lock.state(), "idle");
             assert_eq!(
                 voice_change["message"],
-                "Hover handles its own voice setting on this call."
+                concat!(brand!(), " handles its own voice setting on this call.")
             );
         }
         let goal = "Open every post in a brand new tab on my feed that's not a pinned post.";
@@ -1708,11 +1715,11 @@ mod brand_tests {
     #[test]
     fn default_instructions_are_unchanged() {
         assert_eq!(
-            pin(instructions(true)),
+            pin(instructions_as("Hover", true)),
             "8498813f70d055d8dd3799086330a75b68e23f2097ac2101e1a3956ffe0b263c"
         );
         assert_eq!(
-            pin(instructions(false)),
+            pin(instructions_as("Hover", false)),
             "c09a36f0fdaf9ce31c1adc940d3e9e36ed93144a6bd80bc30376b01182be7c64"
         );
     }
@@ -1754,6 +1761,7 @@ mod brand_tests {
             ),
         ] {
             let error = anyhow::anyhow!(message);
+            let expected = expected.replace("Hover", brand::NAME);
             assert_eq!(access_error("inspect_screen", &error).unwrap().1, expected);
         }
     }

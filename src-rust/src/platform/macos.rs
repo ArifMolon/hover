@@ -1,4 +1,5 @@
 use super::*;
+use crate::brand::brand;
 use crate::guard::{incognito_shield_enabled, private_frame, private_window};
 use anyhow::{bail, Context};
 use serde::de::DeserializeOwned;
@@ -170,7 +171,11 @@ impl Native {
         let perms = self.permissions();
         ensure!(
             perms.accessibility || perms.capture,
-            "Allow Accessibility for Hover to read controls. You can still open apps and search the web."
+            concat!(
+                "Allow Accessibility for ",
+                brand!(),
+                " to read controls. You can still open apps and search the web."
+            )
         );
         let selected = || match display {
             Some(id) => {
@@ -545,8 +550,13 @@ impl DesktopDriver for Native {
         Ok(page)
     }
     fn browser_tab_ids(&self, window: &WindowInfo) -> Result<Vec<u64>> {
-        decode(unsafe { rd_browser_tab_strip(window.pid as i32, window.id as u32) })
-            .context("Bring the browser window where Hover opened those tabs to the front.")
+        decode(unsafe { rd_browser_tab_strip(window.pid as i32, window.id as u32) }).context(
+            concat!(
+                "Bring the browser window where ",
+                brand!(),
+                " opened those tabs to the front."
+            ),
+        )
     }
     fn open_browser_tab(
         &self,

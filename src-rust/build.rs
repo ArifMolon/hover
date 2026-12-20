@@ -13,6 +13,8 @@ fn main() {
         println!("cargo:rerun-if-changed=native/studio-input.m");
         println!("cargo:rerun-if-changed=native/system-plane.h");
         cc::Build::new()
+            // A C string literal, so desktop.m can write @BRAND.
+            .define("BRAND", format!("{brand:?}").as_str())
             .file("native/desktop.m")
             .file("native/studio-input.m")
             .flag("-fobjc-arc")

@@ -1,3 +1,4 @@
+use crate::brand::brand;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -820,17 +821,35 @@ impl Permissions {
         }
         if supports.platform == "windows" {
             return if !self.monitor {
-                "The input monitor that pauses Hover when you move the mouse or type is not running. Restart Hover."
+                concat!(
+                    "The input monitor that pauses ",
+                    brand!(),
+                    " when you move the mouse or type is not running. Restart ",
+                    brand!(),
+                    "."
+                )
             } else {
                 "Bring the window you want to control to the front, then try again."
             };
         }
         if !self.accessibility {
-            "Open Desktop setup to allow Accessibility for this copy of Hover."
+            concat!(
+                "Open Desktop setup to allow Accessibility for this copy of ",
+                brand!(),
+                "."
+            )
         } else if !self.monitor_allowed && !self.monitor {
-            "Open Desktop setup to allow Input Monitoring for this copy of Hover."
+            concat!(
+                "Open Desktop setup to allow Input Monitoring for this copy of ",
+                brand!(),
+                "."
+            )
         } else {
-            "Desktop control is reconnecting. Restart Hover if the input monitor stays offline."
+            concat!(
+                "Desktop control is reconnecting. Restart ",
+                brand!(),
+                " if the input monitor stays offline."
+            )
         }
     }
 }

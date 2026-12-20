@@ -40,16 +40,21 @@ pub(crate) fn voice_model_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-pub(crate) fn voice_request(text: &str) -> Option<&str> {
-    static REQUEST: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(concat!(
+fn request_pattern(brand: &str) -> regex::Regex {
+    regex::Regex::new(&format!(
+        concat!(
             r"(?i)^(?:(?:okay|please|(?:can|could|would) you)[, ]+)*(?:",
-            r"(?:switch|change|set) (?:your |the )?(?:fish(?: audio)?(?:['’]s)? )?(?:speaking |output )?voices?(?: (?:back )?to (.{1,140}?))?|",
+            r"(?:switch|change|set) (?:your |the )?(?:fish(?: audio)?(?:['’]s)? )?(?:speaking |output )?voices?(?: (?:back )?to (.{{1,140}}?))?|",
             r"(?:switch(?: back)? to|use|go back to) (my (?:cloned? voice|clone|own voice|voice)|(?:the|your) cloned? voice|(?:the|my) voice (?:that )?i(?:'ve| have)? cloned|(?:the |your )?(?:account default|default voice|original voice)))",
-            r"(?: as (?:your|the) default(?: voice)?)?(?: locally| in Hover| through Fish Audio)?[.!?]*$"
-        ))
-        .unwrap()
-    });
+            r"(?: as (?:your|the) default(?: voice)?)?(?: locally| in Hover| in {}| through Fish Audio)?[.!?]*$"
+        ),
+        regex::escape(brand)
+    ))
+    .unwrap()
+}
+
+pub(crate) fn voice_request(text: &str) -> Option<&str> {
+    static REQUEST: LazyLock<regex::Regex> = LazyLock::new(|| request_pattern(crate::brand::NAME));
     let matched = REQUEST.captures(text.trim())?;
     Some(
         matched
@@ -505,5 +510,24 @@ mod voice_library_tests {
             vec![json!({"id":a,"name":"My Voice"})]
         );
         assert!(voice_choices(&json!({"items":[]})).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod brand_tests {
+    use super::*;
+
+    #[test]
+    fn a_voice_request_may_name_the_brand_or_hover() {
+        let sohi = request_pattern("Sohi");
+        for said in [
+            "use my voice in Sohi",
+            "use my voice in sohi.",
+            "use my voice in Hover",
+        ] {
+            let found = sohi.captures(said).expect(said);
+            assert_eq!(&found[2], "my voice", "{said}");
+        }
+        assert!(!request_pattern("Hover").is_match("use my voice in Sohi"));
     }
 }

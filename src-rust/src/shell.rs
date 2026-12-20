@@ -2428,6 +2428,7 @@ mod control_table {
 #[cfg(test)]
 mod brand_tests {
     use super::window_title;
+    use regex::Regex;
 
     #[test]
     fn window_titles_take_the_brand() {
@@ -2435,5 +2436,26 @@ mod brand_tests {
         assert_eq!(window_title("Hover", Some("widget")), "Hover widget");
         assert_eq!(window_title("Sohi", None), "Sohi");
         assert_eq!(window_title("Sohi", Some("confirm")), "Sohi confirm");
+    }
+
+    /// The tray and the errors only exist inside a running app, so their
+    /// wording is checked where it is written.
+    #[test]
+    fn tray_and_error_text_take_the_brand() {
+        let code = include_str!("shell.rs")
+            .split("#[cfg(test)]\nmod ")
+            .next()
+            .unwrap();
+        for written in [
+            r#"concat!("Quit ", brand!())"#,
+            ".tooltip(brand::NAME)",
+            r#"concat!("Could not reveal ", brand!(), " in Finder.")"#,
+        ] {
+            assert!(code.contains(written), "{written}");
+        }
+        let literal = Regex::new(r#""(?:[^"\\\n]|\\.)*Hover(?:[^"\\\n]|\\.)*""#).unwrap();
+        for line in code.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            assert!(!literal.is_match(line), "{line}");
+        }
     }
 }
