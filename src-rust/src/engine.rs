@@ -2746,7 +2746,7 @@ impl Run<'_> {
         // router decides on the user's words, not the rewrite.
         if let Some(said) = self.memory_words.as_deref() {
             let last = crate::memory::last_result(&self.planning.prior_turns);
-            if let Some(mut found) = engine.route_unsure(said, c, last).await? {
+            if let Some(mut found) = engine.route_unsure(said, c, last, &JobReview(self)).await? {
                 if let Some(found) = found.as_object_mut() {
                     found.remove("route");
                 }

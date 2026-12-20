@@ -2317,7 +2317,7 @@ async fn decisions(
             .collect();
         let intent = if text.contains("iliştir") {
             "remember_fact"
-        } else if ["gözden geçir", "temizle", "ayıkla"]
+        } else if ["gözden geçir", "temizle", "ayıkla", "silip at"]
             .iter()
             .any(|marker| text.contains(marker))
         {
@@ -2370,6 +2370,8 @@ async fn decisions(
         ("honcho", "write", 0.95)
     } else if text.contains("ayıkla") {
         ("none", "read", 0.9)
+    } else if text.contains("silip at") {
+        ("honcho", "delete", 0.95)
     } else {
         ("local", "delete", 0.4)
     };
@@ -3283,5 +3285,45 @@ fn a_readme_task_in_this_project_is_not_a_project_rule() {
     ] {
         let route = preview(said, Context::default()).route;
         assert!(!route.starts_with("memory."), "{said}: {route}");
+    }
+}
+
+/// C-L7: a typed forget only a model recognises goes to the forget card on
+/// the job's own review, never to the planner: nothing is deleted before
+/// yes, and after yes the listed match is gone.
+#[tokio::test]
+async fn a_model_decided_typed_forget_shows_the_card() {
+    let said = "Honcho'daki eski anahtarla ilgili kaydı silip at.";
+    for allow in [false, true] {
+        let (mut rt, _events, _dir, calls) = runtime_with_models(true);
+        let honcho = honcho_shelf(
+            &mut rt,
+            &[
+                ("c_1", "Eski anahtar Mart'ta değişti"),
+                ("c_2", "Çay sever"),
+            ],
+        );
+        // The mock services are shared: count this run's calls only.
+        let before = calls_for(&calls, "memory", said);
+        let (reply, card) = typed(&rt, said, allow).await;
+        assert_eq!(calls_for(&calls, "memory", said) - before, 1, "{reply}");
+        let card = card.unwrap_or_else(|| panic!("no card: {reply}"));
+        assert!(
+            card.contains("Honcho: Eski anahtar Mart'ta değişti"),
+            "{card}"
+        );
+        assert_eq!(calls_for(&calls, "model", said), 0, "{reply}");
+        if allow {
+            assert_eq!(honcho.bodies(), ["Çay sever"]);
+            assert!(
+                reply["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Honcho: 1 silindi"),
+                "{reply}"
+            );
+        } else {
+            assert_eq!(honcho.bodies().len(), 2);
+        }
     }
 }
