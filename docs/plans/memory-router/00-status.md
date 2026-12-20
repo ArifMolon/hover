@@ -5,7 +5,7 @@
 - Step 4 Slices: done 2026-12-20 (tickets: .scratch/memory-router/issues/01..08)
 ## Slices
 - [x] 01 tracer bullet: reads go through the router, eval runs
-- [ ] 02 writes to owner with local fallback (blocked by 01)
+- [x] 02 writes to owner with local fallback (blocked by 01)
 - [ ] 03 Honcho read-write (blocked by 02)
 - [ ] 04 Obsidian new notes in Sohi folder (blocked by 02)
 - [ ] 05 classifier chain (blocked by 01)

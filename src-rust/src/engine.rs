@@ -2283,7 +2283,9 @@ impl Runtime {
                         v["route"] = json!(seen.route);
                     }
                     if v["saved"].as_bool() == Some(true) {
-                        "Memory saved".into()
+                        // A save's sentence says where it went, or that it
+                        // was kept on the device instead.
+                        v["message"].as_str().unwrap_or("Memory saved").to_owned()
                     } else if let Some(items) = v["matches"].as_array() {
                         format!("{} memory matches", items.len())
                     } else if let Some(reply) = v["answer"].as_str().or(v["message"].as_str()) {
@@ -2638,7 +2640,19 @@ impl Run<'_> {
                 }
                 return Ok(found);
             }
-            Some(MemoryCall::Save(text)) => return engine.memory(true, text).await,
+            Some(MemoryCall::Save(_)) => {
+                use crate::memory::route::{By, Context};
+                // "Remember this" saves this chat's last answer.
+                let last = crate::memory::last_result(&self.planning.prior_turns);
+                let by = By::Rule("save command");
+                let mut saved = engine
+                    .save_memory(goal, Context::default(), by, last)
+                    .await?;
+                if let Some(saved) = saved.as_object_mut() {
+                    saved.remove("route");
+                }
+                return Ok(saved);
+            }
             None => {}
         }
         if let Some(text) = caption_command(goal) {

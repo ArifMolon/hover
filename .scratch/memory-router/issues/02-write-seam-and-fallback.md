@@ -6,7 +6,7 @@
 
 **Owner:** agent
 
-**Status:** ready-for-agent
+**Status:** done (4af2353)
 
 Spec stories: 16, 17, 22. Decision quote (grill q4): "Yazmayı local store'a yap ve 'Honcho kapalıydı, buraya kaydettim' de; silmede yapılanı ve yapılamayanı ayrı söyle".
 

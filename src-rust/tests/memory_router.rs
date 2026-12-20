@@ -630,3 +630,304 @@ async fn a_rule_that_decides_a_non_read_on_the_recall_tool_is_named() {
     assert_eq!(route["by"], "rule");
     assert_eq!(route["name"], "delete");
 }
+
+// --- Writes (ticket 02) ---
+
+/// An outside source that takes writes, can be down, and logs what it saved.
+struct Pad {
+    name: &'static str,
+    access: Access,
+    down: bool,
+    slow: bool,
+    saved: Mutex<Vec<String>>,
+}
+#[async_trait]
+impl MemorySource for Pad {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn access(&self) -> Access {
+        self.access
+    }
+    async fn recall(&self, _: &str) -> Result<Vec<Hit>> {
+        Ok(vec![])
+    }
+    async fn save(&self, text: &str) -> Result<Value> {
+        if self.slow {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+        anyhow::ensure!(!self.down, "connection refused");
+        self.saved.lock().unwrap().push(text.to_owned());
+        Ok(json!("c1"))
+    }
+    async fn forget(&self, _: &Value) -> Result<bool> {
+        Ok(false)
+    }
+}
+fn pad(rt: &mut Runtime, name: &'static str, access: Access, down: bool) -> Arc<Pad> {
+    let pad = Arc::new(Pad {
+        name,
+        access,
+        down,
+        slow: false,
+        saved: Default::default(),
+    });
+    rt.sources.add(pad.clone()).unwrap();
+    pad
+}
+fn local_facts(rt: &Runtime) -> Vec<String> {
+    rt.store
+        .recall("", &[])
+        .unwrap()
+        .iter()
+        .map(|hit| hit["body"].as_str().unwrap().to_owned())
+        .collect()
+}
+async fn spoken_save(rt: &Runtime, args: Value) -> Value {
+    reflexdesk::tools::client_tool(rt, "save_memory", args)
+        .await
+        .unwrap()
+}
+
+/// A stated preference goes to Honcho when Honcho takes writes; nothing is
+/// kept on the device, and the route event names the owner.
+#[tokio::test]
+async fn a_spoken_preference_is_saved_to_its_owner() {
+    let (mut rt, events, _dir) = runtime_with(Prefs::default());
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    let reply = spoken_save(&rt, json!({"fact":"I like tables over bullet lists."})).await;
+    assert_eq!(
+        *honcho.saved.lock().unwrap(),
+        ["I like tables over bullet lists"]
+    );
+    assert!(local_facts(&rt).is_empty());
+    assert_eq!(reply["saved"], true);
+    assert!(reply.get("route").is_none());
+    let route = &events_named(&events, "memory_route")[0];
+    assert_eq!(route["owner"], "honcho");
+    assert_eq!(route["op"], "write");
+    assert_eq!(route["by"], "rule");
+    assert!(route.get("fallback").is_none());
+}
+
+/// Honcho down: the fact is kept on the device, and the reply says so in
+/// the language of the words.
+#[tokio::test]
+async fn honcho_down_keeps_it_locally_and_says_so_tr_en() {
+    for (said, kept, sentence) in [
+        (
+            "Bana kısa cevap ver.",
+            "Bana kısa cevap ver",
+            "Honcho'ya ulaşamadım, bu cihaza kaydettim",
+        ),
+        (
+            "I like tables over bullet lists.",
+            "I like tables over bullet lists",
+            "Honcho was unreachable, so I kept it on this device",
+        ),
+    ] {
+        let (mut rt, events, _dir) = runtime_with(Prefs::default());
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, true);
+        let reply = spoken_save(&rt, json!({ "fact": said })).await;
+        assert!(honcho.saved.lock().unwrap().is_empty());
+        assert_eq!(local_facts(&rt), [kept], "{said}");
+        assert_eq!(reply["saved"], true);
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains(sentence), "{said}: {message}");
+        assert!(message.contains("Honcho"), "{said}: {message}");
+        let route = &events_named(&events, "memory_route")[0];
+        assert_eq!(route["owner"], "honcho");
+        assert_eq!(route["fallback"], "local");
+    }
+}
+
+/// A read-only owner (Honcho and Obsidian today) or one that is off keeps
+/// the write on the device, with a sentence that says which.
+#[tokio::test]
+async fn a_read_only_or_missing_owner_keeps_it_locally_and_says_so() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    with_sources(&mut rt);
+    let reply = spoken_save(&rt, json!({"fact":"I like tables over bullet lists."})).await;
+    assert_eq!(local_facts(&rt), ["I like tables over bullet lists"]);
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("could not write to Honcho"), "{message}");
+
+    let (rt, _events, _dir) = runtime_with(Prefs::default());
+    let reply = spoken_save(&rt, json!({"fact":"Bana kısa cevap ver."})).await;
+    assert_eq!(local_facts(&rt), ["Bana kısa cevap ver"]);
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("Honcho kapalı"), "{message}");
+}
+
+/// The voice model's `kind` sends words with no owner cue to that source; a
+/// rule that names an owner overrides it.
+#[tokio::test]
+async fn a_spoken_kind_is_a_hint_a_rule_overrides() {
+    let (mut rt, events, _dir) = runtime_with(Prefs::default());
+    let notes = pad(&mut rt, "notes", Access::Append, false);
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    spoken_save(
+        &rt,
+        json!({"fact":"The rate limit was 60 per minute","kind":"note"}),
+    )
+    .await;
+    assert_eq!(
+        *notes.saved.lock().unwrap(),
+        ["The rate limit was 60 per minute"]
+    );
+    assert_eq!(events_named(&events, "memory_route")[0]["by"], "model");
+    spoken_save(
+        &rt,
+        json!({"fact":"I like tables over bullet lists.","kind":"note"}),
+    )
+    .await;
+    assert_eq!(
+        *honcho.saved.lock().unwrap(),
+        ["I like tables over bullet lists"]
+    );
+    spoken_save(&rt, json!({"fact":"The gate code is blue","kind":"fact"})).await;
+    assert_eq!(local_facts(&rt), ["The gate code is blue"]);
+}
+
+/// A typed "remember …" goes to the same owner as the spoken one, and the
+/// trace names owner, op, the rule and the fallback.
+#[tokio::test]
+async fn a_typed_remember_goes_to_its_owner_with_a_trace() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    pad(&mut rt, "honcho", Access::ReadWrite, true);
+    let reply = rt
+        .run(
+            "w1".into(),
+            "Remember that I like tables over bullet lists.".into(),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply["route"], "memory.save");
+    assert_eq!(reply["saved"], true);
+    assert!(reply["message"]
+        .as_str()
+        .unwrap()
+        .contains("Honcho was unreachable, so I kept it on this device"));
+    // The run path keeps the words after "remember that" as they were typed.
+    assert_eq!(local_facts(&rt), ["I like tables over bullet lists."]);
+    assert_eq!(
+        reply["trace"]["memory"],
+        json!(["honcho · write · local rule preference · local store fallback"])
+    );
+}
+
+/// "Remember this for later." with no previous result asks and saves
+/// nothing, typed or spoken.
+#[tokio::test]
+async fn remember_this_with_no_previous_result_asks() {
+    let (rt, _events, _dir) = runtime_with(Prefs::default());
+    let reply = rt
+        .run(
+            "m1".into(),
+            "Remember this for later.".into(),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    assert_ne!(reply["saved"], true);
+    assert!(reply["message"]
+        .as_str()
+        .unwrap()
+        .contains("What should I save"));
+    assert!(local_facts(&rt).is_empty());
+
+    // The last reply in the chat is saved instead: see the actor's own
+    // test in `memory/act.rs`. A typed chat gets a reply only from a model.
+
+    // The voice model has no last result to give: it is asked for the words.
+    let (rt, _events, _dir) = runtime_with(Prefs::default());
+    let reply = spoken_save(&rt, json!({"fact":"this"})).await;
+    assert_ne!(reply["saved"], true);
+    assert!(local_facts(&rt).is_empty());
+}
+
+/// Saving how a task was done stays a workflow save: the memory slot does
+/// not take these words (rows 44, 45, 50).
+#[test]
+fn workflow_saves_keep_their_path() {
+    use reflexdesk::engine::preview::{preview, Context};
+    for said in [
+        "Save this sequence as a workflow called \"deploy check\".",
+        "Bu öğretilen akışı kaydet.",
+        "Bu görevi nasıl yaptığını hatırla, bir dahaki sefere de aynı yap.",
+        "Remember how you did that.",
+        "save this workflow as Weekly report",
+    ] {
+        let route = preview(said, Context::default()).route;
+        assert!(!route.starts_with("memory."), "{said}: {route}");
+    }
+}
+
+/// A slow owner, a read-only one and a down default write source: each
+/// leaves the words in the local store itself, with a sentence for each.
+#[tokio::test]
+async fn every_failing_owner_falls_back_to_the_local_store_itself() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    let slow = Arc::new(Pad {
+        name: "honcho",
+        access: Access::ReadWrite,
+        down: false,
+        slow: true,
+        saved: Default::default(),
+    });
+    rt.sources.add(slow).unwrap();
+    pad(&mut rt, "notes", Access::ReadOnly, false);
+    // A configured write source is not the local store: a fallback skips it.
+    rt.sources.write_to("honcho").unwrap();
+    let started = std::time::Instant::now();
+    let reply = spoken_save(&rt, json!({"fact":"I like tables over bullet lists."})).await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("Honcho was unreachable"), "{message}");
+    let reply = spoken_save(
+        &rt,
+        json!({"fact":"The rate limit was 60 per minute","kind":"note"}),
+    )
+    .await;
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("could not write to Obsidian"), "{message}");
+    assert_eq!(
+        local_facts(&rt),
+        [
+            "The rate limit was 60 per minute",
+            "I like tables over bullet lists"
+        ]
+    );
+}
+
+/// History shows the save's sentence, so a typing user learns that Honcho
+/// was not reached; a reply with no sentence still says "Memory saved".
+#[tokio::test]
+async fn a_typed_save_shows_its_sentence_in_history() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    pad(&mut rt, "honcho", Access::ReadWrite, true);
+    rt.run(
+        "h1".into(),
+        "Remember that I like tables over bullet lists.".into(),
+        Origin::Local,
+    )
+    .await
+    .unwrap();
+    let turns = rt.store.conversation().unwrap();
+    let text = turns.last().unwrap()["text"].as_str().unwrap().to_owned();
+    assert_eq!(text, "Honcho was unreachable, so I kept it on this device.");
+}
+
+/// A save routed to the local store lands there, even when a write source
+/// is configured: "Saved." must be true of this device.
+#[tokio::test]
+async fn a_local_save_ignores_a_configured_write_source() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    let team = pad(&mut rt, "team", Access::ReadWrite, false);
+    rt.sources.write_to("team").unwrap();
+    let reply = spoken_save(&rt, json!({"fact":"The gate code is blue","kind":"fact"})).await;
+    assert_eq!(reply["message"], "Saved.");
+    assert!(team.saved.lock().unwrap().is_empty());
+    assert_eq!(local_facts(&rt), ["The gate code is blue"]);
+}

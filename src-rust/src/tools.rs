@@ -339,8 +339,11 @@ pub const CATALOGUE: &[Tool] = &[
         irreversible: false,
         voice: Some(Voice {
             reach: Reach::Voice,
-            description: "Save a short non-sensitive fact when explicitly asked.",
-            params: &[need("fact", Kind::Request)],
+            description: "Save a short non-sensitive fact when explicitly asked. Put the words to keep in fact, not \"this\" or \"that\". Set kind as a hint: preference for how the user likes things done, note for something the user wants written down as a note, fact for anything else; words that name a place are routed there.",
+            params: &[
+                need("fact", Kind::Request),
+                may("kind", Kind::Choice(&["preference", "note", "fact"])),
+            ],
             run: save,
             summary: Summary::Spoken,
             listed: Some(Listing { rank: 3, clause: "to save a fact" }),
@@ -955,8 +958,24 @@ fn pause<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
         Ok(json!({"stopped":true}))
     })
 }
+/// The words are routed to their owner; the model's `kind` is a hint a rule
+/// overrides. A write that cannot reach its owner stays on the device.
 fn save<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
-    Box::pin(rt.memory(true, r.input))
+    use crate::memory::route::{By, Context, Owner};
+    Box::pin(async move {
+        let hint = match r.args["kind"].as_str() {
+            Some("preference") => Some(Owner::Honcho),
+            Some("note") => Some(Owner::Notes),
+            Some("fact") => Some(Owner::Local),
+            _ => None,
+        };
+        let ctx = Context {
+            hint,
+            ..Default::default()
+        };
+        rt.save_memory(r.input, ctx, By::Model("voice tool"), None)
+            .await
+    })
 }
 fn taught<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
     Box::pin(async move {

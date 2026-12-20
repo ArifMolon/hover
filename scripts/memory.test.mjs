@@ -16,3 +16,21 @@ test('A read-only hit has no forget button and its text is escaped', () => {
   assert(!html.includes('data-action="forget"'))
   assert(html.includes('&lt;b&gt;Project shop&lt;/b&gt;'))
 })
+
+// app.js cannot load in Node (Tauri and the DOM), so the reply text that
+// answer() shows is taken from its source and run on its own.
+test('A saved memory shows its sentence, else "Memory saved"', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { runInNewContext } = await import('node:vm')
+  const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
+  const body = source.slice(source.indexOf('function answer(payload)'))
+  const expression = body.match(/const text =\s*([\s\S]*?)\n\s*if \(!text/)[1]
+  const shown = (payload) => runInNewContext(expression, { payload })
+  assert.equal(
+    shown({ saved: true, message: "Honcho'ya ulaşamadım, bu cihaza kaydettim." }),
+    "Honcho'ya ulaşamadım, bu cihaza kaydettim.",
+  )
+  assert.equal(shown({ saved: true, message: 'I saved the last result: 42 s' }), 'I saved the last result: 42 s')
+  assert.equal(shown({ saved: true, id: 1 }), 'Memory saved')
+  assert.equal(shown({ message: 'What should I save?' }), 'What should I save?')
+})
