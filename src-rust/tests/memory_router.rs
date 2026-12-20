@@ -918,3 +918,16 @@ async fn a_typed_save_shows_its_sentence_in_history() {
     let text = turns.last().unwrap()["text"].as_str().unwrap().to_owned();
     assert_eq!(text, "Honcho was unreachable, so I kept it on this device.");
 }
+
+/// A save routed to the local store lands there, even when a write source
+/// is configured: "Saved." must be true of this device.
+#[tokio::test]
+async fn a_local_save_ignores_a_configured_write_source() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    let team = pad(&mut rt, "team", Access::ReadWrite, false);
+    rt.sources.write_to("team").unwrap();
+    let reply = spoken_save(&rt, json!({"fact":"The gate code is blue","kind":"fact"})).await;
+    assert_eq!(reply["message"], "Saved.");
+    assert!(team.saved.lock().unwrap().is_empty());
+    assert_eq!(local_facts(&rt), ["The gate code is blue"]);
+}

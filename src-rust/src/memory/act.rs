@@ -217,7 +217,7 @@ impl Runtime {
         let local = self.local_memory(&k, self.preferences().embedding);
         let name = route.owner.name();
         let (id, failed) = if route.owner == Owner::Local {
-            (self.sources.save(&local, text).await?, None)
+            (local.save(text).await?, None)
         } else {
             match self.sources.save_to(&local, name, text).await {
                 Ok(id) => (id, None),
