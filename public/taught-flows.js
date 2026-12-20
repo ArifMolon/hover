@@ -2,7 +2,7 @@ import { $, icon, safe } from "./layout.js";
 
 // Taught flows on the Memory page: record a demonstration, review the draft
 // the execution model makes of it, save it, and run it again.
-const clock = (ms) => {
+export const clock = (ms) => {
   const s = Math.floor((ms || 0) / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
@@ -14,10 +14,10 @@ const text = (v) =>
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
-const exact = (v) => text(v).replace(/"/g, "&quot;");
+export const exact = (v) => text(v).replace(/"/g, "&quot;");
 const PLACEHOLDER = /\{\{\s*[\w.-]+\s*\}\}/g;
 // Anything left after the {{placeholders}} are removed is text fixed at record time.
-const isLiteral = (text) =>
+export const isLiteral = (text) =>
   String(text ?? "")
     .replace(PLACEHOLDER, "")
     .trim() !== "";
@@ -26,7 +26,7 @@ const literal = (text) =>
     ? `<mark title="Fixed text from the recording, not a variable">${safe(text)}</mark>`
     : `<code>${safe(text)}</code>`;
 
-function stepLine(step) {
+export function stepLine(step) {
   const a = step.action || {};
   const control = [
     step.target?.role,
@@ -41,7 +41,7 @@ function stepLine(step) {
   return `click ${safe(control)}`;
 }
 
-function value(field, input) {
+export function value(field, input) {
   if (field.kind === "boolean") return input.checked;
   const raw = input.value.trim();
   if (raw === "") return null;
@@ -69,7 +69,7 @@ export function taughtFlows({ send, notify, protect, ask }) {
         <span class="rec ${s}" aria-live="polite">${s === "recording" ? "● REC" : "Paused"} ${clock(status.elapsed_ms)} · ${status.events} events</span>
         <button type="button" class="soft" data-tf="${s === "recording" ? "pause" : "resume"}">${icon(s === "recording" ? "pause" : "play")} ${s === "recording" ? "Pause" : "Resume"}</button>
         <button type="button" class="primary" data-tf="stop">${icon("stop")} Stop</button>
-        ${status.recorder_stopped ? '<p class="hint" role="alert">The recorder stopped on its own. Check Accessibility and Input Monitoring for Sohi, then press Resume.</p>' : ""}
+        ${status.recorder_stopped ? '<p class="hint" role="alert">The recorder stopped on its own. Check Accessibility and Input Monitoring for Hover, then press Resume.</p>' : ""}
       </div>`;
     if (s === "stopped" && !draft)
       return `<form class="panel form-panel" id="tf-note">
