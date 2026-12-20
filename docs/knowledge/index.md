@@ -11,6 +11,7 @@ This bundle records where Sohi's core modules live, how its seams fit together, 
 ## Areas
 
 * [Architecture](architecture/index.md) - Repo layout, preserved seams, brand packs, execution providers, tool catalogue and sources, and memory sources.
+* [Guides](guides/index.md) - User-facing guides Sohi reads to explain its own features.
 * [Operations](operations/index.md) - Checks, integration branch, commit format, and working-notes conventions.
 
 ## Companion bundles and docs

@@ -343,6 +343,7 @@ function memory() {
     <h2 id="workflows-heading">Saved workflows</h2>
     <div id="saved-workflows" aria-live="polite"><p class="hint">Loading workflows…</p></div>
   </section>
+  <section class="workflow-library" id="taught" aria-labelledby="taught-heading"><h2 id="taught-heading">Taught flows</h2><div id="taught-body"></div></section>
   <form class="panel form-panel" id="notes"><label for="fact">Remember a fact</label><textarea rows="2" id="fact" placeholder="What would you like to remember?" required></textarea>
     <div class="button-row"><span class="hint" id="memory-mode">Stored on this device</span><button class="primary push">Save memory</button></div></form>
   <div id="saved"></div>

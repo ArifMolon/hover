@@ -3,8 +3,10 @@
 # dist/, so it runs after the build. Each command's output goes to the log;
 # the log ends with one "EXIT <code> : <command>" line per command.
 # Usage: scripts/check.sh [log file]   (default /tmp/sohi-checks.log)
-cd "$(dirname "$0")/.." || exit 1
 log=${1:-/tmp/sohi-checks.log}
+# The script moves into src-rust/ later; keep a relative log where it was asked.
+case $log in /*) ;; *) log="$PWD/$log" ;; esac
+cd "$(dirname "$0")/.." || exit 1
 : > "$log"
 failed=0
 run() {

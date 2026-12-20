@@ -1470,6 +1470,16 @@ impl Desktop {
             }
             "memory" => return rt.memory(data["save"] == true, arg(&data, "query")?).await,
             "workflows" if label == "console" => return Ok(json!(rt.store.workflows()?)),
+            "record" if label == "console" => return crate::taught_flow_live::record(rt, &data),
+            "record_draft" if label == "console" => {
+                return crate::taught_flow_live::draft(rt, &data).await
+            }
+            "taught_flows" if label == "console" => {
+                return crate::taught_flow_live::library(rt, &data)
+            }
+            "run_taught_flow" if label == "console" => {
+                return crate::taught_flow_live::run(rt, &data).await
+            }
             "forget" => rt.forget_memory(&data["id"]).await?,
             "propose_code" => {
                 let p = rt.preferences();
@@ -1602,7 +1612,7 @@ impl Desktop {
 fn session_need(op: &str) -> Option<bool> {
     match op {
         "studio" | "workspace" | "agent_verify" => Some(true),
-        "research" | "propose_code" | "memory" => Some(false),
+        "research" | "propose_code" | "memory" | "record_draft" | "run_taught_flow" => Some(false),
         _ => None,
     }
 }
@@ -1622,6 +1632,8 @@ fn interruptible(op: &str) -> bool {
             | "login"
             | "auth_status"
             | "agent_verify"
+            | "record_draft"
+            | "run_taught_flow"
     )
 }
 
@@ -2217,6 +2229,8 @@ mod control_table {
         preview_voice | console |
         propose_code | console | session interruptible
         quit | console |
+        record | console |
+        record_draft | console | session interruptible
         reload_keys | console |
         research | console | session interruptible
         resize_widget | widget |
@@ -2224,6 +2238,7 @@ mod control_table {
         reveal_app | console widget | macos
         review | confirm |
         run | console widget |
+        run_taught_flow | console | session interruptible
         select_model | console widget |
         set_fish_voice | widget |
         setup_guide | console |
@@ -2233,6 +2248,7 @@ mod control_table {
         stop | console widget |
         studio | console | session network interruptible
         switch_chat | console widget |
+        taught_flows | console |
         test_provider | console | interruptible
         ui_ack | console |
         voice_close | widget |

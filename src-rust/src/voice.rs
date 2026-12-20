@@ -1508,7 +1508,7 @@ mod tests {
             let tools = config["tools"][0]["functionDeclarations"]
                 .as_array()
                 .unwrap();
-            assert_eq!(tools.len(), TOOLS.len() + 3);
+            assert_eq!(tools.len(), TOOLS.len() + 4);
             assert!(tools.iter().all(|t| t["behavior"] == "BLOCKING"));
             assert!(tools.iter().all(|t| t["name"] != "approve"));
         }

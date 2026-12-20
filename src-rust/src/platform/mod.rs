@@ -24,6 +24,33 @@ pub(crate) fn region() -> String {
     String::new()
 }
 
+/// Listen-only teaching recorder for taught flows. It has its own event tap
+/// and never touches the takeover monitor or `DesktopDriver`.
+pub mod recorder {
+    #[cfg(target_os = "macos")]
+    pub use super::macos::{
+        record_pause as pause, record_poll as poll, record_running as running,
+        record_start as start, record_stop as stop,
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn start() -> anyhow::Result<()> {
+        anyhow::bail!("Recording a taught flow needs macOS in this build.")
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub fn stop() {}
+    #[cfg(not(target_os = "macos"))]
+    pub fn pause(_paused: bool) {}
+    #[cfg(not(target_os = "macos"))]
+    pub fn running() -> bool {
+        false
+    }
+    #[cfg(not(target_os = "macos"))]
+    pub fn poll() -> Vec<crate::taught_flow::CapturedEvent> {
+        Vec::new()
+    }
+}
+
 /// What this build can do on this operating system. The interface, error
 /// text, `doctor` and the documentation's status matrix all read this one
 /// table, so a feature is never offered where no adapter exists.
