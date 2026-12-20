@@ -1,7 +1,7 @@
 ---
 type: Architecture
 title: Memory Sources
-description: Memory router and actor over four sources - the local SQLite store, read-only project knowledge (OKF), Obsidian notes (new notes only, in the vault's Sohi folder) and read-write Honcho - with local fallback, refusals and a forget card.
+description: Memory router and actor over four sources - the local SQLite store, read-only project knowledge (OKF), Obsidian notes (new notes only, in the vault's Sohi folder) and read-write Honcho - with local fallback; refusals and a forget card come with ticket 07.
 tags: [memory, router, okf, obsidian, honcho, seam]
 status: stable
 generated: { by: "antigravity/gemini-helium", at: "2026-12-20T02:45:04Z" }
@@ -15,6 +15,9 @@ sources:
   - id: act-rs
     resource: ../../../src-rust/src/memory/act.rs
     title: Memory actor (read, write with fallback, read-then-save)
+  - id: classify-rs
+    resource: ../../../src-rust/src/memory/classify.rs
+    title: Classifier chain for what the rules leave unsure
   - id: bound-rs
     resource: ../../../src-rust/src/memory/bound.rs
     title: Bound folder config and scanner
@@ -43,22 +46,22 @@ A memory request is routed before it is carried out. The **router** (`src-rust/s
 # Router
 
 - **Owners**: `local` (what Sohi did, saved workflows, facts Sohi stored), `knowledge` (a project's OKF knowledge), `notes` (Obsidian vaults), `honcho` (what the user's assistants learned about the user). **Ops**: `read`, `write`, `delete`, `refuse`.[^route-rs]
-- Local rules run first on folded text (`İ`/`ı` as `i`) and return memory, not memory, or unsure. Order: negation guard ("don't remember", "kaydetme"; "unutma"/"don't forget" mean write), delete verbs, named owner cues, preference cues, then the op from write verbs or question form. Only an unsure request goes to a `Classifier`; per the spec the chain is the voice tool's own hint, then Decision 2 (`memory` purpose), then the main model on the run path.[^route-rs][^spec]
+- Local rules run first on folded text (`İ`/`ı` as `i`) and return memory, not memory, or unsure. Order: negation guard ("don't remember", "kaydetme"; "unutma"/"don't forget" mean write), delete verbs, named owner cues, preference cues, then the op from write verbs or question form. Only an unsure request goes to a `Classifier` chain (`src-rust/src/memory/classify.rs`), cheapest first; the first answer wins and "not memory" ends it. Voice: the tool's own hint, then Decision 2 (`memory` purpose, `2.2s`). Run path: Decision 2, then the main model (`8s`). A Decision 2 answer below `0.7` confidence passes to the next link.[^route-rs][^classify-rs]
 - Every decision carries `By::Rule(name)` or `By::Model(name)`.[^route-rs]
-- **Policy** runs last on rule and model answers alike: a knowledge write or delete, and a notes delete, append or new folder, become `refuse` with a sentence in the language asked that says where the thing belongs (the project's own knowledge, written by hand; Obsidian itself; or a new note in `Sohi`).[^route-rs]
+- **Policy** runs last on rule and model answers alike: a knowledge write or delete, and a notes delete, append or new folder, become `refuse`, and the route carries a sentence in the language asked that says where the thing belongs (the project's own knowledge, written by hand; Obsidian itself; or a new note in `Sohi`). Who says it today: see **Refuse** below.[^route-rs]
 
 # Actor
 
 - **Read**: asks the owner and the route's `also_read` source; an owner that is not on reads the local store instead. A recall that names no source reads every source, as before the router.[^act-rs]
 - **Write**: goes to the owner with `Sources::save_to`. An owner that is off, cannot take a write, fails or is slow leaves the words in the local store itself (never a configured write source), and the message says so in the words' language ("Honcho'ya ulaşamadım, bu cihaza kaydettim." / "Honcho was unreachable, so I kept it on this device."). "Remember this" saves the last chat answer, or asks when there is none.[^act-rs][^memory-rs]
-- **Read, then save** (eval row 60, "Proje A'da bu hafta hangi kararları aldık, Honcho'ya da kaydet."): the read is answered, then a summary is saved to `then_save` (Honcho) with no confirm card. The summary is built without a model: a `Project <name>, <YYYY-MM-DD>:` line and the first line of each clean hit, at most `600` characters. The reply says how many matches it found and that the summary was saved, or where it fell back; a read that finds nothing saves nothing and says so.[^act-rs]
-- **Forget** (spec, stories 18-21 and 36): "forget" searches the local store and Honcho with `Sources::search_each`, which keeps each source's failure and masks a guarded hit instead of dropping it, so a fact holding a secret is still found. Every match is shown with its source on a confirm card; declining deletes nothing; after a yes every listed match is deleted and the reply says what was deleted and what could not be. The console's forget dialog on a Honcho hit says it deletes from Honcho.[^spec][^memory-rs]
-- **Refuse**: the policy sentence is said; nothing is written.[^route-rs]
+- **Read, then save** (eval row 60, "Proje A'da bu hafta hangi kararları aldık, Honcho'ya da kaydet."): the router searches for the words without the save phrase. The read is answered, then a summary is saved to `then_save` (Honcho) with no confirm card. Only hits of the project the words name are kept (a project's words, in order, among the request's: "Proje A'da" names `A`); when the words name none of the hits' projects, the answer stays and nothing is saved. The summary is built without a model: a `Project <name>, <YYYY-MM-DD>:` line and the first line of each clean hit, at most `600` characters. The reply says how many matches it found and that the summary was saved, or where it fell back; a read that finds nothing saves nothing, and a save that fails everywhere keeps the answer; both say so.[^act-rs][^route-rs]
+- **Forget** (ticket 07, not built yet; spec stories 18-21 and 36): "forget" will search the local store and Honcho with `Sources::search_each`, which keeps each source's failure and masks a guarded hit instead of dropping it, so a fact holding a secret is still found. Every match will be shown with its source on a confirm card; declining deletes nothing; after a yes every listed match is deleted and the reply says what was deleted and what could not be. The console's forget dialog on a Honcho hit will say it deletes from Honcho. Today `search_each` has no caller outside its tests; the voice and run paths carry out no forget; the console's forget button deletes one hit by id from the source that owns it (the local store or Honcho), and its dialog does not name the source.[^spec][^memory-rs]
+- **Refuse** (ticket 07: the actor says the policy sentence and writes nothing). Today only a refusal that the classifier chain decides on the run path is said (`route_unsure`). A refusal a rule decides is not carried out: a refused save (for example "Bu kararı proje lesson'ı olarak kaydet.") is kept on this device, and the voice recall tool reads with its source hint, or every source without one.[^act-rs][^classify-rs]
 
 # Entry points and trace
 
-- Voice: `recall_memory` and `save_memory` call the actor; the model's `source` / `kind` is a hint a rule overrides. The route is removed from the tool result before the speech model sees it and emitted as a `memory_route` event (`owner`, `op`, `by`, `name`, optional `also_read`, `fallback`, `then_save`); the widget's voice receipt shows the owner ("Searched Memory · Project knowledge · saved to Honcho"). Sohi does not say which source answered a read.[^tools-rs][^act-rs]
-- Run path (typed or a task): the router's rules decide in preview and in the job; route names are `memory.recall` and `memory.save`. Each step adds a trace `memory` note, `<owner> · <op> · local rule <name>` (or `model <name>`), with ` · local store fallback` when it fell back; the widget feed shows these as a `Memory:` line under the reply.[^act-rs]
+- Voice: `recall_memory` and `save_memory` call the actor; the model's `source` / `kind` is a hint a rule overrides. The route is removed from the tool result before the speech model sees it and emitted as a `memory_route` event (`owner`, `op`, `by`, `name`, optional `also_read`, `fallback`, `then_save`); the voice receipt in the widget and in the console shows the owner ("Searched Memory · Project knowledge · saved to Honcho"). Sohi does not say which source answered a read.[^tools-rs][^act-rs]
+- Run path (typed or a task): the router's rules decide in preview and in the job; route names are `memory.recall` and `memory.save`. Words Decision 2 reads as a memory intent that the rules leave unsure go through the classifier chain. Each step adds a trace `memory` note, `<owner> · <op> · local rule <name>` (or `model <name>`), with ` · local store fallback` when it fell back; the widget feed and the console's answer and history show these as a `Memory:` line under the reply, and a typed read that also saved shows its sentence after the hits.[^act-rs]
 - MCP clients cannot reach memory.[^tools-rs]
 
 # Seam Safeguards
@@ -90,5 +93,6 @@ The scanner skips symbolic links, hidden folders, `node_modules`, `target`, `dis
 [^okf-rs]: src-rust/src/memory/okf.rs — `knowledge` adapter limits and matching behavior.
 [^obsidian-rs]: src-rust/src/memory/obsidian.rs — `notes` adapter limits, `write_note`, and note naming.
 [^honcho-rs]: src-rust/src/memory/honcho.rs — `honcho` adapter limits (`RECALL_LIMIT`, `SAVE_LIMIT`, `CHECK_LIMIT`), save, forget, and background profile card.
+[^classify-rs]: src-rust/src/memory/classify.rs — `Chain::voice`, `Chain::models`, `SURE`, `route_unsure`.
 [^tools-rs]: src-rust/src/tools.rs — `recall_memory` / `save_memory` handlers and the `memory_route` event in `run_voice`.
-[^spec]: .scratch/memory-router/spec.md — forget card behaviour (stories 18-21, 36) and the classifier chain; carried out by tickets 05 and 07.
+[^spec]: .scratch/memory-router/spec.md — forget card behaviour (stories 18-21, 36); carried out by ticket 07.

@@ -24,9 +24,9 @@ Domain language for Sohi. Architecture vocabulary (module, interface, seam, adap
 
 **owner**: Bir hafıza isteğinin ait olduğu hafıza kaynağı: `local`, `knowledge`, `notes` ya da `honcho`. Okuma owner'dan yapılır, yazma owner'a gider; owner yazamıyorsa söz yerel depoya düşer (**local fallback**) ve Sohi bunu söyler. _Avoid_: target, backend.
 
-**policy**: Router'ın son adımı; hiçbir kaynağın yapamayacağı işi (proje bilgisine yazma, bir notu silme, değiştirme ya da vault'ta klasör açma) kim karar verirse versin refuse'a çevirir ve şeyin nereye ait olduğunu söyler. _Avoid_: guard (o başka modül).
+**policy**: Router'ın son adımı; hiçbir kaynağın yapamayacağı işi (proje bilgisine yazma, bir notu silme, değiştirme ya da vault'ta klasör açma) kim karar verirse versin refuse'a çevirir ve şeyin nereye ait olduğunu söyleyecek cümleyi üretir. Bu cümleyi bugün yalnız run path'te bir modelin verdiği ret söyler; kuralın verdiği reddi actor ticket 07'de uygulayacak (o zamana kadar reddedilen bir kayıt bu cihaza yazılır). _Avoid_: guard (o başka modül).
 
-**forget card**: "Unut" isteğinde yerel depo ile Honcho'daki her eşleşmeyi kaynağıyla gösteren onay kartı; onaylanmadan hiçbir şey silinmez. _Avoid_: delete dialog.
+**forget card** (ticket 07, henüz yok): "Unut" isteğinde yerel depo ile Honcho'daki her eşleşmeyi kaynağıyla gösteren onay kartı; onaylanmadan hiçbir şey silinmez. _Avoid_: delete dialog.
 
 **bağlı klasör**: Hover'ın altında OKF bundle'ı ve Obsidian vault'u aradığı klasör (ör. `~/Projects`); liste veri klasöründeki `memory-sources.json`'dadır. _Avoid_: mount.
 
