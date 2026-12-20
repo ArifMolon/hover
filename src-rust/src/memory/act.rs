@@ -65,7 +65,9 @@ fn forget_route(said: &str, default: By) -> (Route, By) {
 }
 
 /// The words a forget looks for: what the request is about, without the
-/// forget verbs and filler. Folded as the router folds.
+/// forget verbs, the source it names ("Honcho", "bu cihaz", "what Honcho
+/// knows") and filler. Folded as the router folds; a suffix after an
+/// apostrophe inside a word goes ("Ayşe'yle" is "ayşe", "API'nin" "api").
 fn about(payload: &str) -> Vec<String> {
     static FILLER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
@@ -73,11 +75,14 @@ fn about(payload: &str) -> Vec<String> {
             r"the|and|for|about|that|this|what|said|told|you|your|mine|all|everything|anything|",
             r"facts?|memor\w*|things?|info|information|stuff|notes?|please|just|from|with|",
             r"bir|ile|ilgili|hakkinda\w*|bilgi\w*|şey\w*|olan|şunu|bunu|onu|her|hafiza\w*|",
-            r"kayd\w*|kayit\w*|lütfen|benim|bana)$"
+            r"kayd\w*|kayit\w*|lütfen|benim|bana|",
+            r"honcho\w*|cihaz\w*|devices?|local|knows?|bilir\w*|daki|deki)$"
         ))
         .unwrap()
     });
-    fold(payload)
+    static SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\w)'\w+").unwrap());
+    SUFFIX
+        .replace_all(&fold(payload), "$1")
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| word.chars().count() >= 3 && !FILLER.is_match(word))
         .map(str::to_owned)

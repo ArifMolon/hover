@@ -1670,6 +1670,56 @@ async fn forget_card_lists_both_sources_and_deletes_after_yes() {
     assert!(message.contains("Bu cihaz: 1 silindi"), "{message}");
 }
 
+/// R07 review M2, story 18 and 20: a Turkish word with an apostrophe
+/// suffix is searched without it, and naming the source ("Honcho'daki",
+/// "what Honcho knows") is not a search word: each fact is found, listed
+/// and deleted after yes, and a fact the words do not name stays.
+#[tokio::test]
+async fn forget_finds_apostrophe_suffixes_and_named_sources() {
+    let cases: [(&str, &[&str], &[&str]); 4] = [
+        (
+            "Ayşe'yle ilgili kaydı unut.",
+            &["Ayşe prefers tea"],
+            &["Ayşe çay sever"],
+        ),
+        (
+            "API'nin eski anahtarını unut.",
+            &[],
+            &["Eski API anahtarı martta değişti"],
+        ),
+        (
+            "Honcho'daki tea preference'ı unut.",
+            &[],
+            &["Tea preference: green tea"],
+        ),
+        (
+            "Forget what Honcho knows about my coffee order.",
+            &[],
+            &["Coffee order: oat flat white"],
+        ),
+    ];
+    for (said, local, remote) in cases {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        for fact in local {
+            rt.store.save(fact, &[]).unwrap();
+        }
+        rt.store.save("Lunch is at noon", &[]).unwrap();
+        let mut facts: Vec<(&'static str, &'static str)> = vec![("c_x", "Prefers window seats")];
+        let ids = ["c_1", "c_2", "c_3"];
+        facts.extend(remote.iter().zip(ids).map(|(body, id)| (id, *body)));
+        let honcho = honcho_shelf(&mut rt, &facts);
+        let (reply, card) = spoken(&rt, "save_memory", json!({ "fact": said }), true).await;
+        let message = reply["message"].as_str().unwrap();
+        let card = card.unwrap_or_else(|| panic!("{said}: no card; {message}"));
+        for fact in local.iter().chain(remote) {
+            assert!(card.contains(fact), "{said}: {card}");
+        }
+        assert!(!card.contains("window seats"), "{said}: {card}");
+        assert_eq!(local_facts(&rt), ["Lunch is at noon"], "{said}");
+        assert_eq!(honcho.bodies(), ["Prefers window seats"], "{said}");
+    }
+}
+
 /// Story 19 and 23: declining deletes nothing, from either source; a
 /// saved workflow's delete (row 51) asks first, then says it is not
 /// supported yet.
