@@ -11,6 +11,7 @@
 //!
 //! Only native voice sessions (Gemini Live and Fish Realtime) see source
 //! tools. Duplex, the Fish agent and the MCP server keep the catalogue only.
+pub mod mcp_client;
 pub mod orca;
 use crate::{guard, guard::Redactor, model::short};
 use anyhow::{ensure, Context, Result};
