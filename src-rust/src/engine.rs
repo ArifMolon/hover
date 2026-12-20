@@ -3044,6 +3044,12 @@ impl Run<'_> {
                     None,
                     None,
                 )?;
+                // The cached Honcho profile, for plain answers only.
+                let profile = crate::memory::honcho::profile_line().filter(|_| !coding);
+                let message = match profile {
+                    Some(line) => format!("{message}\n{line}"),
+                    None => message.to_owned(),
+                };
                 let mut prompt = if coding || self.planning.prior_turns.is_empty() {
                     format!("{message}\nRequest: {goal}")
                 } else {

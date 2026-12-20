@@ -1763,6 +1763,14 @@ fn startup(app: &AppHandle) -> Result<()> {
         Arc::new(move |kind, payload| display_event(&h, kind, payload)),
     )?);
     rt.attach_catalog(app.clone());
+    // The user's Honcho profile reaches the instructions once it arrives;
+    // nothing waits for it.
+    if let Some(honcho) = crate::memory::honcho::for_app() {
+        let keys = rt.clone();
+        tauri::async_runtime::spawn(crate::memory::honcho::keep_profile(honcho, move || {
+            keys.secrets().redactor
+        }));
+    }
     // MCP servers may take seconds to answer. The interface renders
     // without their tools and gets them in a settings update.
     let warm = rt.clone();
