@@ -1,6 +1,7 @@
 //! Carries out a memory route on the runtime. Reads ask the decided owner
 //! (and a second source the route names); writes go to the owner, or to the
-//! local store when the owner cannot take them, and say so. Forgets and
+//! local store when the owner cannot take them, and say so. A read the
+//! route asks to keep is summarised and saved after the answer. Forgets and
 //! refusals keep their old paths for now.
 use super::route::{
     decide, lang, policy, rules, By, Classifier, Context, Lang, Op, Owner, Route, Verdict,
@@ -65,13 +66,59 @@ fn parts(by: By) -> (&'static str, &'static str) {
 }
 
 /// How a source is named in a sentence, and its Turkish dative.
-fn shown(owner: Owner) -> (&'static str, &'static str) {
+fn shown_in(owner: Owner) -> (&'static str, &'static str) {
     match owner {
         Owner::Honcho => ("Honcho", "Honcho'ya"),
         Owner::Notes => ("Obsidian", "Obsidian'a"),
         Owner::Knowledge => ("project knowledge", "proje bilgisine"),
         Owner::Local => ("this device", "bu cihaza"),
     }
+}
+
+/// Characters a read's summary may have.
+const SUMMARY_CHARS: usize = 600;
+
+/// What a read found, to save after it, built without a model: a line with
+/// the projects the hits name and the date, then each hit's first line.
+/// `None` when nothing was found.
+fn summary(hits: &[Hit], date: &str) -> Option<String> {
+    let mut projects: Vec<&str> = Vec::new();
+    let mut lines = Vec::new();
+    for hit in hits {
+        let first = hit.body.lines().next().unwrap_or_default().trim();
+        // A knowledge hit starts "Project <name>: <title>".
+        let line = match first
+            .strip_prefix("Project ")
+            .and_then(|rest| rest.split_once(": "))
+        {
+            Some((project, rest)) => {
+                if !projects.contains(&project) {
+                    projects.push(project);
+                }
+                rest
+            }
+            None => first,
+        };
+        if !line.is_empty() {
+            lines.push(format!("- {line}"));
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let head = match projects.as_slice() {
+        [] => format!("Summary, {date}:"),
+        [one] => format!("Project {one}, {date}:"),
+        many => format!("Projects {}, {date}:", many.join(", ")),
+    };
+    Some(cut(&format!("{head}\n{}", lines.join("\n")), SUMMARY_CHARS))
+}
+
+/// Today in local time, as `YYYY-MM-DD`.
+fn today() -> String {
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    now.format(time::macros::format_description!("[year]-[month]-[day]"))
+        .unwrap_or_default()
 }
 
 impl Runtime {
@@ -166,7 +213,42 @@ impl Runtime {
         if fallback {
             shown["fallback"] = json!("local");
         }
-        Ok(json!({"matches":matches,"route":shown}))
+        let Some(target) = route.and_then(|r| r.then_save) else {
+            return Ok(json!({"matches":matches,"route":shown}));
+        };
+        // Row 60: after the answer, a summary of it goes to the target with
+        // no card, and the reply says it was saved or where it fell back.
+        let tr = lang(said) == Lang::Tr;
+        let Some(text) = summary(&matches, &today()) else {
+            shown["then_save"] = json!({"owner":target.name(),"saved":false});
+            let message = if tr {
+                format!(
+                    "Bir şey bulamadım, {} bir şey kaydetmedim.",
+                    shown_in(target).1
+                )
+            } else {
+                format!(
+                    "I found nothing, so nothing was saved to {}.",
+                    shown_in(target).0
+                )
+            };
+            return Ok(json!({"matches":matches,"message":message,"route":shown}));
+        };
+        let save = Route {
+            payload: text,
+            ..Route::new(target, Op::Write, said)
+        };
+        let mut saved = self.write_memory(&save, by, said, None).await?;
+        let found = if tr {
+            format!("{} sonuç buldum.", matches.len())
+        } else {
+            format!("Found {} matches.", matches.len())
+        };
+        let message = format!("{found} {}", saved["message"].as_str().unwrap_or_default());
+        if let Some(write) = saved.as_object_mut().and_then(|s| s.remove("route")) {
+            shown["then_save"] = write;
+        }
+        Ok(json!({"matches":matches,"saved":true,"message":message,"route":shown}))
     }
 
     /// Route words an entry point knows are a save, and carry it out.
@@ -235,7 +317,7 @@ impl Runtime {
                 Err(_) => (local.save(text).await?, Some(self.sources.access(name))),
             }
         };
-        let (en, dative) = shown(route.owner);
+        let (en, dative) = shown_in(route.owner);
         let message = match failed {
             Some(None) if tr => format!("{en} kapalı, bu cihaza kaydettim."),
             Some(None) => format!("{en} is off, so I kept it on this device."),

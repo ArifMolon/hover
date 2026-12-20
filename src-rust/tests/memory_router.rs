@@ -1294,3 +1294,201 @@ async fn a_local_save_ignores_a_configured_write_source() {
     assert!(team.saved.lock().unwrap().is_empty());
     assert_eq!(local_facts(&rt), ["The gate code is blue"]);
 }
+
+// --- Read, then save a summary (ticket 08, row 60) ---
+
+/// A read-only source that answers every query with the given bodies.
+struct Shelf {
+    name: &'static str,
+    bodies: Vec<&'static str>,
+}
+#[async_trait]
+impl MemorySource for Shelf {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn access(&self) -> Access {
+        Access::ReadOnly
+    }
+    async fn recall(&self, _: &str) -> Result<Vec<Hit>> {
+        Ok(self
+            .bodies
+            .iter()
+            .enumerate()
+            .map(|(n, body)| Hit {
+                id: json!(format!("d{n}")),
+                body: (*body).into(),
+                at: "2026-12-18T00:00:00Z".into(),
+                score: 1.0,
+                read_only: false,
+            })
+            .collect())
+    }
+    async fn save(&self, _: &str) -> Result<Value> {
+        anyhow::bail!("read only")
+    }
+    async fn forget(&self, _: &Value) -> Result<bool> {
+        anyhow::bail!("read only")
+    }
+}
+
+const ROW_60: &str = "Proje A'da bu hafta hangi kararları aldık, Honcho'ya da kaydet.";
+
+/// Project knowledge with two decisions of project A, the way the OKF
+/// source shows a hit: a "Project …:" line, the file, a matching line.
+fn decisions(rt: &mut Runtime) {
+    rt.sources
+        .add(Arc::new(Shelf {
+            name: "knowledge",
+            bodies: vec![
+                "Project A: Storage. We use SQLite for the local store\nFile: /p/A/docs/knowledge/storage.md\nDecided 2026-12-16: SQLite, no server.",
+                "Project A: Voice receipts. Receipts name the memory owner\nFile: /p/A/docs/knowledge/receipts.md\nThe receipt shows the owner.",
+            ],
+        }))
+        .unwrap();
+}
+
+fn today() -> String {
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    now.format(time::macros::format_description!("[year]-[month]-[day]"))
+        .unwrap()
+}
+
+/// Row 60, spoken: the knowledge is read and answered, a summary of the
+/// hits goes to Honcho with no confirm card, and the reply says so. The
+/// route event names the read owner and the save.
+#[tokio::test]
+async fn row_60_reads_knowledge_then_saves_to_honcho() {
+    let (mut rt, events, _dir) = runtime_with(Prefs::default());
+    decisions(&mut rt);
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": ROW_60 }))
+        .await
+        .unwrap();
+    assert_eq!(reply["matches"].as_array().unwrap().len(), 2, "{reply}");
+    assert_eq!(reply["saved"], true, "{reply}");
+    let message = reply["message"].as_str().unwrap();
+    assert_eq!(message, "2 sonuç buldum. Honcho'ya kaydettim.");
+
+    let saved = honcho.saved.lock().unwrap().clone();
+    assert_eq!(saved.len(), 1);
+    let summary = &saved[0];
+    assert_eq!(
+        *summary,
+        format!(
+            "Project A, {}:\n- Storage. We use SQLite for the local store\n- Voice receipts. Receipts name the memory owner",
+            today()
+        )
+    );
+    assert!(local_facts(&rt).is_empty());
+    // No confirm card: the save is not irreversible.
+    assert!(events_named(&events, "review").is_empty());
+
+    let route = &events_named(&events, "memory_route")[0];
+    assert_eq!(route["owner"], "knowledge");
+    assert_eq!(route["op"], "read");
+    assert_eq!(route["by"], "rule");
+    assert_eq!(route["then_save"]["owner"], "honcho");
+    assert!(route["then_save"].get("fallback").is_none());
+    // The sentence names where it saved, never which source answered.
+    assert!(!message.contains("bilgi") && !message.to_lowercase().contains("knowledge"));
+    assert!(reply.get("route").is_none());
+}
+
+/// Row 60, typed, with Honcho down: the summary stays on the device and the
+/// reply says where it fell back. The trace names both steps, each with its
+/// owner, op and the rule, and no model was asked.
+#[tokio::test]
+async fn row_60_typed_with_honcho_down_keeps_the_summary_locally_and_traces_both_steps() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    decisions(&mut rt);
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, true);
+    let reply = rt
+        .run("r60".into(), ROW_60.into(), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(reply["route"], "memory.recall");
+    assert_eq!(reply["saved"], true, "{reply}");
+    assert_eq!(
+        reply["message"],
+        "2 sonuç buldum. Honcho'ya ulaşamadım, bu cihaza kaydettim."
+    );
+    assert!(honcho.saved.lock().unwrap().is_empty());
+    let kept = local_facts(&rt);
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].starts_with("Project A, "), "{}", kept[0]);
+    assert_eq!(
+        reply["trace"]["memory"],
+        json!([
+            "knowledge · read · local rule project knowledge",
+            "honcho · write · local rule project knowledge · local store fallback"
+        ])
+    );
+    assert_eq!(reply["trace"]["decision_calls"], 0);
+    assert_eq!(reply["trace"]["executor_calls"], 0);
+    // History shows the sentence, so a typing user learns where it went.
+    let turns = rt.store.conversation().unwrap();
+    assert_eq!(
+        turns.last().unwrap()["text"],
+        "2 sonuç buldum. Honcho'ya ulaşamadım, bu cihaza kaydettim."
+    );
+}
+
+/// A long read is cut to about 600 characters; a read that finds nothing
+/// saves nothing and says so.
+#[tokio::test]
+async fn row_60_summary_is_short_and_nothing_found_saves_nothing() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    rt.sources
+        .add(Arc::new(Shelf {
+            name: "knowledge",
+            bodies: vec![
+                "Project A: Decision one. a long line that goes on and on about the storage choice and why it was made this week\nFile: x",
+                "Project A: Decision two. a long line that goes on and on about the voice receipts and how they show the owner\nFile: x",
+                "Project B: Decision three. a long line that goes on and on about the vault and the Sohi folder and its names\nFile: x",
+                "Project B: Decision four. a long line that goes on and on about Honcho writes and the one second limit they keep\nFile: x",
+                "Project A: Decision five. a long line that goes on and on about the forget card and what it shows to the user\nFile: x",
+                "Project A: Decision six. a long line that goes on and on about the router rules and the classifier behind them\nFile: x",
+            ],
+        }))
+        .unwrap();
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": ROW_60 }))
+        .await
+        .unwrap();
+    let summary = honcho.saved.lock().unwrap()[0].clone();
+    assert!(summary.starts_with("Projects A, B, "), "{summary}");
+    assert!(
+        summary.chars().count() <= 601,
+        "{}",
+        summary.chars().count()
+    );
+    assert!(summary.ends_with('…'), "{summary}");
+    assert!(!summary.contains("File:"), "{summary}");
+
+    let (mut rt, events, _dir) = runtime_with(Prefs::default());
+    rt.sources
+        .add(Arc::new(Shelf {
+            name: "knowledge",
+            bodies: vec![],
+        }))
+        .unwrap();
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    let reply = reflexdesk::tools::client_tool(
+        &rt,
+        "recall_memory",
+        json!({"query":"What did we decide in this project this week? Save it to Honcho too."}),
+    )
+    .await
+    .unwrap();
+    assert!(honcho.saved.lock().unwrap().is_empty());
+    assert!(local_facts(&rt).is_empty());
+    assert_ne!(reply["saved"], true);
+    assert_eq!(
+        reply["message"],
+        "I found nothing, so nothing was saved to Honcho."
+    );
+    let route = &events_named(&events, "memory_route")[0];
+    assert_eq!(route["then_save"]["owner"], "honcho");
+    assert_eq!(route["then_save"]["saved"], false);
+}
