@@ -808,6 +808,7 @@ impl Run<'_> {
         );
         let start = Instant::now();
         tokio::task::spawn_blocking(move || dev.dispatch(&latest.window, &a, &lock, t)).await??;
+        self.list_dispatched();
         f.clocks.dispatch = elapsed(start);
         Ok(None)
     }

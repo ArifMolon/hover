@@ -20,6 +20,7 @@ pub use firecrawl as research;
 pub mod bridge;
 pub mod engine;
 pub mod fish;
+pub mod grant;
 #[cfg(feature = "desktop")]
 pub mod shell;
 pub mod sources;
