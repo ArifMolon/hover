@@ -27,7 +27,7 @@ import {
 } from './layout.js'
 import { Conversation } from './audio.js'
 import { voiceLine, reviseSpeech, finishSpeech } from './voice-receipts.js'
-import { consoleUI } from './console.js'
+import { consoleUI, memoryNote } from './console.js'
 import { renderMarkdown } from './markdown.js'
 import { codexModelLabel, codexModelPicker } from './chat-controls.js'
 
@@ -376,7 +376,7 @@ function renderFeed() {
           } else {
             text = `<p>${safe(plain(item.text))}</p>`
           }
-          return `<div class="feed-msg ${safe(item.kind)}"${speaker}>${item.via ? routeNote(item.via, item.trace) : ''}${item.interrupted ? '<small>Interrupted</small>' : ''}${text}${media}${driveBtn}${productBtn}${others}${editBtn}${tabBtn}</div>`
+          return `<div class="feed-msg ${safe(item.kind)}"${speaker}>${item.via ? routeNote(item.via, item.trace) + memoryNote(item.trace) : ''}${item.interrupted ? '<small>Interrupted</small>' : ''}${text}${media}${driveBtn}${productBtn}${others}${editBtn}${tabBtn}</div>`
         })
         .join('')
     : `<div class="feed-empty">Ask a question, speak with the mic, or run any desktop or Studio action.</div>`
@@ -415,6 +415,34 @@ function pushFeed(item) {
   }
   renderFeed()
 }
+// The memory owner of the last voice memory tool, from the backend's
+// memory_route event. The speech model never sees it; the receipt does.
+const memoryOwners = {
+  local: 'this device',
+  knowledge: 'Project knowledge',
+  notes: 'Obsidian',
+  honcho: 'Honcho',
+  all: 'all sources',
+}
+const memoryReceipt = (route) => {
+  const owner = memoryOwners[route?.owner]
+  if (!owner) return ''
+  const kept = (r) => (r?.fallback === 'local' ? ', kept on this device' : '')
+  const then = route.then_save
+  const save =
+    then && memoryOwners[then.owner] && then.saved !== false
+      ? ` · saved to ${memoryOwners[then.owner]}${kept(then)}`
+      : ''
+  return ` · ${owner}${kept(route)}${save}`
+}
+let memoryRoute = null
+// A voice memory tool's result carries the owner its route event named.
+function noteMemoryOwner(event) {
+  if (event.type !== 'tool' || !['recall_memory', 'save_memory'].includes(event.name)) return event
+  const note = event.ok === true ? memoryReceipt(memoryRoute) : ''
+  memoryRoute = null
+  return note ? { ...event, receiptNote: note } : event
+}
 function speechInFeed(event) {
   const prior = feedItems.at(-1)
   if (event.type === 'turn' || event.type === 'interrupt') {
@@ -430,11 +458,12 @@ function speechInFeed(event) {
       ['studio', 'generated'].includes(event.receipt)
     )
       return
+    const text = line.text + (event.receiptNote || '')
     pushFeed({
       kind: 'step',
       firecrawl: line.firecrawl,
       phase: line.tone === 'stopped' ? 'stopped' : 'voice',
-      text: line.text,
+      text,
     })
     return
   }
@@ -940,13 +969,16 @@ function answer(payload) {
   }
   const text =
     payload.answer ||
-    payload.matches?.map((m) => m.body).join('\n') ||
+    // A read that also saved (row 60) says where the summary went.
+    [payload.matches?.map((m) => m.body).join('\n'), payload.matches?.length && payload.message]
+      .filter(Boolean)
+      .join('\n\n') ||
     (payload.saved
       ? payload.message || 'Memory saved'
       : payload.proposed
         ? payload.message || 'Preview · ' + payload.proposed
         : payload.matches
-          ? 'No matching memories'
+          ? payload.message || 'No matching memories'
           : payload.rows
             ? `${payload.rows.length} results ready in Research.`
             : payload.message)
@@ -1175,6 +1207,9 @@ function event(kind, payload) {
     case 'voice_result':
       answer(payload)
       break
+    case 'memory_route':
+      memoryRoute = payload
+      break
     case 'ui_request':
       if (main) protect(null, () => ui.control(payload))
       break
@@ -1383,6 +1418,7 @@ function event(kind, payload) {
         })
       break
     case 'voice':
+      payload = noteMemoryOwner(payload)
       if (floating) {
         if (voice.open && (!payload.id || payload.id === voice.id) && !payload.final && !payload.segmentId)
           speechInFeed(payload)

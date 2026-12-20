@@ -1299,6 +1299,206 @@ async fn a_local_save_ignores_a_configured_write_source() {
     assert_eq!(local_facts(&rt), ["The gate code is blue"]);
 }
 
+// --- Read, then save a summary (ticket 08, row 60) ---
+
+/// A read-only source that answers every query with the given bodies.
+struct Docs {
+    name: &'static str,
+    bodies: Vec<&'static str>,
+}
+#[async_trait]
+impl MemorySource for Docs {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn access(&self) -> Access {
+        Access::ReadOnly
+    }
+    async fn recall(&self, _: &str) -> Result<Vec<Hit>> {
+        Ok(self
+            .bodies
+            .iter()
+            .enumerate()
+            .map(|(n, body)| Hit {
+                id: json!(format!("d{n}")),
+                body: (*body).into(),
+                at: "2026-12-18T00:00:00Z".into(),
+                score: 1.0,
+                read_only: false,
+            })
+            .collect())
+    }
+    async fn save(&self, _: &str) -> Result<Value> {
+        anyhow::bail!("read only")
+    }
+    async fn forget(&self, _: &Value) -> Result<bool> {
+        anyhow::bail!("read only")
+    }
+}
+
+const ROW_60: &str = "Proje A'da bu hafta hangi kararları aldık, Honcho'ya da kaydet.";
+
+/// Project knowledge with two decisions of project A, the way the OKF
+/// source shows a hit: a "Project …:" line, the file, a matching line.
+fn project_a_decisions(rt: &mut Runtime) {
+    rt.sources
+        .add(Arc::new(Docs {
+            name: "knowledge",
+            bodies: vec![
+                "Project A: Storage. We use SQLite for the local store\nFile: /p/A/docs/knowledge/storage.md\nDecided 2026-12-16: SQLite, no server.",
+                "Project A: Voice receipts. Receipts name the memory owner\nFile: /p/A/docs/knowledge/receipts.md\nThe receipt shows the owner.",
+            ],
+        }))
+        .unwrap();
+}
+
+fn today() -> String {
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    now.format(time::macros::format_description!("[year]-[month]-[day]"))
+        .unwrap()
+}
+
+/// Row 60, spoken: the knowledge is read and answered, a summary of the
+/// hits goes to Honcho with no confirm card, and the reply says so. The
+/// route event names the read owner and the save.
+#[tokio::test]
+async fn row_60_reads_knowledge_then_saves_to_honcho() {
+    let (mut rt, events, _dir) = runtime_with(Prefs::default());
+    project_a_decisions(&mut rt);
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": ROW_60 }))
+        .await
+        .unwrap();
+    assert_eq!(reply["matches"].as_array().unwrap().len(), 2, "{reply}");
+    assert_eq!(reply["saved"], true, "{reply}");
+    let message = reply["message"].as_str().unwrap();
+    assert_eq!(message, "2 sonuç buldum. Honcho'ya kaydettim.");
+
+    let saved = honcho.saved.lock().unwrap().clone();
+    assert_eq!(saved.len(), 1);
+    let summary = &saved[0];
+    assert_eq!(
+        *summary,
+        format!(
+            "Project A, {}:\n- Storage. We use SQLite for the local store\n- Voice receipts. Receipts name the memory owner",
+            today()
+        )
+    );
+    assert!(local_facts(&rt).is_empty());
+    // No confirm card: the save is not irreversible.
+    assert!(events_named(&events, "review").is_empty());
+
+    let route = &events_named(&events, "memory_route")[0];
+    assert_eq!(route["owner"], "knowledge");
+    assert_eq!(route["op"], "read");
+    assert_eq!(route["by"], "rule");
+    assert_eq!(route["then_save"]["owner"], "honcho");
+    assert!(route["then_save"].get("fallback").is_none());
+    // The sentence names where it saved, never which source answered.
+    assert!(!message.contains("bilgi") && !message.to_lowercase().contains("knowledge"));
+    assert!(reply.get("route").is_none());
+}
+
+/// Row 60, typed, with Honcho down: the summary stays on the device and the
+/// reply says where it fell back. The trace names both steps, each with its
+/// owner, op and the rule, and no model was asked.
+#[tokio::test]
+async fn row_60_typed_with_honcho_down_keeps_the_summary_locally_and_traces_both_steps() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    project_a_decisions(&mut rt);
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, true);
+    let reply = rt
+        .run("r60".into(), ROW_60.into(), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(reply["route"], "memory.recall");
+    assert_eq!(reply["saved"], true, "{reply}");
+    assert_eq!(
+        reply["message"],
+        "2 sonuç buldum. Honcho'ya ulaşamadım, bu cihaza kaydettim."
+    );
+    assert!(honcho.saved.lock().unwrap().is_empty());
+    let kept = local_facts(&rt);
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].starts_with("Project A, "), "{}", kept[0]);
+    assert_eq!(
+        reply["trace"]["memory"],
+        json!([
+            "knowledge · read · local rule project knowledge",
+            "honcho · write · local rule project knowledge · local store fallback"
+        ])
+    );
+    assert_eq!(reply["trace"]["decision_calls"], 0);
+    assert_eq!(reply["trace"]["executor_calls"], 0);
+    // History shows the sentence, so a typing user learns where it went.
+    let turns = rt.store.conversation().unwrap();
+    assert_eq!(
+        turns.last().unwrap()["text"],
+        "2 sonuç buldum. Honcho'ya ulaşamadım, bu cihaza kaydettim."
+    );
+}
+
+/// A long read is cut to about 600 characters and keeps only the named
+/// project; a read that finds nothing saves nothing and says so.
+#[tokio::test]
+async fn row_60_summary_is_short_and_nothing_found_saves_nothing() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    rt.sources
+        .add(Arc::new(Docs {
+            name: "knowledge",
+            bodies: vec![
+                "Project A: Decision one. a long line that goes on and on about the storage choice and why it was made this week\nFile: x",
+                "Project A: Decision two. a long line that goes on and on about the voice receipts and how they show the owner\nFile: x",
+                "Project A: Decision three. a long line that goes on and on about the vault and the Sohi folder and its names\nFile: x",
+                "Project B: Another project's decision that must stay out of A's summary\nFile: x",
+                "Project A: Decision four. a long line that goes on and on about Honcho writes and the one second limit they keep\nFile: x",
+                "Project A: Decision five. a long line that goes on and on about the forget card and what it shows to the user\nFile: x",
+                "Project A: Decision six. a long line that goes on and on about the router rules and the classifier behind them\nFile: x",
+            ],
+        }))
+        .unwrap();
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": ROW_60 }))
+        .await
+        .unwrap();
+    let summary = honcho.saved.lock().unwrap()[0].clone();
+    assert!(summary.starts_with("Project A, "), "{summary}");
+    assert!(!summary.contains("Another project"), "{summary}");
+    assert!(
+        summary.chars().count() <= 601,
+        "{}",
+        summary.chars().count()
+    );
+    assert!(summary.ends_with('…'), "{summary}");
+    assert!(!summary.contains("File:"), "{summary}");
+
+    let (mut rt, events, _dir) = runtime_with(Prefs::default());
+    rt.sources
+        .add(Arc::new(Docs {
+            name: "knowledge",
+            bodies: vec![],
+        }))
+        .unwrap();
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    let reply = reflexdesk::tools::client_tool(
+        &rt,
+        "recall_memory",
+        json!({"query":"What did we decide in this project this week? Save it to Honcho too."}),
+    )
+    .await
+    .unwrap();
+    assert!(honcho.saved.lock().unwrap().is_empty());
+    assert!(local_facts(&rt).is_empty());
+    assert_ne!(reply["saved"], true);
+    assert_eq!(
+        reply["message"],
+        "I found nothing, so nothing was saved to Honcho."
+    );
+    let route = &events_named(&events, "memory_route")[0];
+    assert_eq!(route["then_save"]["owner"], "honcho");
+    assert_eq!(route["then_save"]["saved"], false);
+}
+
 // --- Forget (ticket 07) ---
 
 /// A read-write source holding facts; its search answers every fact, as a
@@ -2362,4 +2562,141 @@ async fn forget_lists_what_fits_and_says_the_rest_stay() {
         "{message}"
     );
     assert_eq!(local_facts(&rt).len(), 3);
+}
+
+/// Row 60's search words leave out the save phrase: "Honcho" and
+/// "kaydet" are not what the knowledge is searched for.
+#[test]
+fn a_read_then_save_searches_without_the_save_phrase() {
+    for (said, words) in [
+        (ROW_60, "Proje A'da bu hafta hangi kararları aldık"),
+        (
+            "What did we decide in this project this week? Save it to Honcho too.",
+            "What did we decide in this project this week",
+        ),
+    ] {
+        let Verdict::Memory(route, _) = rules(said, &Context::default()) else {
+            panic!("{said}: not memory")
+        };
+        assert_eq!(route.then_save, Some(Owner::Honcho), "{said}");
+        assert_eq!(route.payload, words, "{said}");
+    }
+}
+
+/// Row 60 over real knowledge with two projects: only the named project's
+/// knowledge is answered and summarised. This repo's own bundle, full of
+/// "Honcho", never reaches the summary.
+#[tokio::test]
+async fn row_60_saves_only_the_named_projects_knowledge() {
+    use reflexdesk::memory::{bound::Config, okf::Knowledge};
+    let root = tempfile::tempdir().unwrap();
+    for (file, text) in [
+        ("A/docs/knowledge/index.md", "---\ntitle: A\n---\n# A\n"),
+        (
+            "A/docs/knowledge/kararlar.md",
+            "---\ntitle: Haftanın kararları\n---\nBu hafta kararları: SQLite seçildi.\n",
+        ),
+        ("hover/docs/knowledge/index.md", "---\ntitle: hover\n---\n# hover\n"),
+        (
+            "hover/docs/knowledge/memory.md",
+            "---\ntitle: Honcho kararları\n---\nBu hafta kararları: Honcho'ya kaydet, read-write.\n",
+        ),
+    ] {
+        let path = root.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let knowledge = Arc::new(Knowledge::new(Config {
+        folders: vec![root.path().to_owned()],
+        ..Config::default()
+    }));
+    knowledge.refresh();
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    rt.sources.add(knowledge).unwrap();
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": ROW_60 }))
+        .await
+        .unwrap();
+    let bodies: Vec<&str> = reply["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| hit["body"].as_str().unwrap())
+        .collect();
+    assert!(!bodies.is_empty(), "{reply}");
+    assert!(
+        bodies.iter().all(|b| b.starts_with("Project A:")),
+        "{bodies:?}"
+    );
+    let summary = honcho.saved.lock().unwrap()[0].clone();
+    assert!(summary.starts_with("Project A, "), "{summary}");
+    assert!(summary.contains("Haftanın kararları"), "{summary}");
+    assert!(
+        !summary.contains("hover") && !summary.contains("Honcho"),
+        "{summary}"
+    );
+}
+
+/// Words that name no project of the hits are answered, but no summary is
+/// saved: Sohi cannot tell whose decisions they are.
+#[tokio::test]
+async fn row_60_with_no_named_project_saves_nothing_and_says_so() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    project_a_decisions(&mut rt);
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    for (said, message) in [
+        (
+            "What did we decide in this project this week? Save it to Honcho too.",
+            "Found 2 matches. I could not tell which project they belong to, so nothing was saved to Honcho.",
+        ),
+        (
+            "Bu projede bu hafta hangi kararları aldık, Honcho'ya da kaydet.",
+            "2 sonuç buldum. Hangi projeye ait olduklarını bilemedim, Honcho'ya bir şey kaydetmedim.",
+        ),
+    ] {
+        let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": said }))
+            .await
+            .unwrap();
+        assert_eq!(reply["matches"].as_array().unwrap().len(), 2, "{said}");
+        assert_eq!(reply["message"], message, "{said}");
+        assert_ne!(reply["saved"], true, "{said}");
+    }
+    assert!(honcho.saved.lock().unwrap().is_empty());
+    assert!(local_facts(&rt).is_empty());
+}
+
+/// When the summary can be saved nowhere (Honcho down, and the local store
+/// cannot embed without a key), the read's answer is still returned and
+/// the reply says the summary was not saved.
+#[tokio::test]
+async fn row_60_keeps_the_answer_when_the_summary_cannot_be_saved() {
+    let prefs = Prefs {
+        embedding: true,
+        ..Prefs::default()
+    };
+    let (mut rt, events, _dir) = runtime_with(prefs);
+    project_a_decisions(&mut rt);
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, true);
+    for (said, message) in [
+        (ROW_60, "2 sonuç buldum, ama özeti kaydedemedim."),
+        (
+            "What does the project knowledge of project A say? Save it to Honcho too.",
+            "Found 2 matches, but I could not save the summary.",
+        ),
+    ] {
+        let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": said }))
+            .await
+            .unwrap();
+        assert_eq!(
+            reply["matches"].as_array().unwrap().len(),
+            2,
+            "{said}: {reply}"
+        );
+        assert_eq!(reply["message"], message, "{said}");
+        assert_ne!(reply["saved"], true, "{said}");
+    }
+    assert!(honcho.saved.lock().unwrap().is_empty());
+    let routes = events_named(&events, "memory_route");
+    assert_eq!(routes[0]["then_save"]["owner"], "honcho");
+    assert_eq!(routes[0]["then_save"]["saved"], false);
 }

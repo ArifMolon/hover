@@ -6,7 +6,7 @@
 
 **Owner:** agent
 
-**Status:** ready-for-agent
+**Status:** done (7672112)
 
 Spec stories: 11, 26. Decision quote (AMB row 60): "A: split: read OKF, answer, write the summary to Honcho without a confirm card, say it was written."
 

@@ -27,6 +27,16 @@ const pct = (v) => Math.round((v || 0) * 100) + '%'
 const ms = (v) => (v < 1 ? v.toFixed(2) : v < 10 ? v.toFixed(1) : String(Math.round(v)))
 const plain = (value) => String(value ?? '').replace(/[\u2013\u2014]/g, '-')
 const clockTotal = (c) => Object.keys(clockNames).reduce((t, k) => t + (c?.[k] || 0), 0)
+// The run path's memory trace: owner, op and the rule or model that decided.
+export const memoryNote = (trace) =>
+  Array.isArray(trace?.memory) && trace.memory.length
+    ? `<small class="route-note memory-note">Memory: ${safe(trace.memory.join('; '))}</small>`
+    : ''
+// A voice memory receipt names its owner; the shell attached it to the event.
+export const withOwner = (line, event) =>
+  line && line.role === 'tool' && typeof event.receiptNote === 'string'
+    ? { ...line, text: line.text + event.receiptNote }
+    : line
 const phases = {
   verified: 'check-circle',
   blocked: 'shield-warning',
@@ -93,7 +103,7 @@ export function consoleUI(ctx) {
           .reverse()
           .map(
             (t) =>
-              `<article class="past-turn"><small class="route-note">${safe(fullFmt.format(new Date(t.at)))} · ${safe(t.via)}${modelUse(t.trace) ? ' · ' + safe(modelUse(t.trace)) : ''}</small><b>${safe(t.goal)}</b><div class="markdown-message">${mdHtml(t, t.text)}</div></article>`,
+              `<article class="past-turn"><small class="route-note">${safe(fullFmt.format(new Date(t.at)))} · ${safe(t.via)}${modelUse(t.trace) ? ' · ' + safe(modelUse(t.trace)) : ''}</small>${memoryNote(t.trace)}<b>${safe(t.goal)}</b><div class="markdown-message">${mdHtml(t, t.text)}</div></article>`,
           )
           .join('')
       : empty(
@@ -203,7 +213,7 @@ export function consoleUI(ctx) {
       return
     }
     const parts = []
-    if (extra.via) parts.push(routeNote(extra.via, extra.trace))
+    if (extra.via) parts.push(routeNote(extra.via, extra.trace) + memoryNote(extra.trace))
     if (text) parts.push(`<div class="answer-copy markdown-message">${renderMarkdown(plain(text))}</div>`)
     if (extra.listing)
       parts.push(
@@ -363,7 +373,7 @@ export function consoleUI(ctx) {
         </div>`
   }
   function trackVoiceTool(event) {
-    const line = voiceLine(event)
+    const line = withOwner(voiceLine(event), event)
     const key = event.callId || Symbol()
     const title = voiceToolName(event.name)
     const status = event.type === 'tool_started' ? 'Running'
@@ -383,7 +393,7 @@ export function consoleUI(ctx) {
       if (finishSpeech(transcript.at(-1), t.type)) showSpeech()
       return
     }
-    t = voiceLine(t)
+    t = withOwner(voiceLine(t), t)
     if (!t) return
     if (inCall && t.role === 'tool') toolCount++
     if (!transcript.length && !entries.length && !inCall) chooseLog('speech')
