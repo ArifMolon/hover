@@ -40,6 +40,8 @@ export function readCatalogue(catalogue, prefs) {
   if (current && !Object.hasOwn(providers, current)) providers[current] = current
   listChoices()
 }
+// The widget's tag under the model name: where the request goes.
+export const providerTag = (id) => ({ loopback: 'Local', account: 'CLI' })[providerFacts[id]?.billing] || 'API'
 // The model lists are built empty, before the first snapshot.
 function listChoices() {
   if (typeof document === 'undefined') return

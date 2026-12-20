@@ -15,7 +15,7 @@ import {
   googleVoice,
   providers,
   providerShort,
-  providerFacts,
+  providerTag,
   readCatalogue,
   executionChoice,
   modeName,
@@ -666,7 +666,7 @@ function renderStatus() {
     model.querySelector('span').textContent =
       preset?.[0] || state.prefs[v + '_model'] || providerShort[v] || providers[v]
     model.querySelector('small').textContent =
-      preset?.[1] || { loopback: 'Local', account: 'CLI' }[providerFacts[v]?.billing] || 'API'
+      preset?.[1] || providerTag(v)
     $('.quick-mode span').textContent = mode
     $('.quick-mode').setAttribute('aria-label', 'Mode · ' + mode)
     $('.quick-mode').classList.toggle('bypass', state.mode === 'yolo')
