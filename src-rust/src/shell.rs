@@ -165,6 +165,7 @@ struct Desktop {
     shortcut: Mutex<String>,
     setup: tokio::sync::Mutex<()>,
     fish_voice_change: tokio::sync::Mutex<()>,
+    tenant: Option<Arc<crate::tenant::Tenant>>,
 }
 fn show(app: &AppHandle, name: &str, focus: bool) {
     if name == "widget"
@@ -1395,6 +1396,7 @@ impl Desktop {
             _ if label != "console" => bail!("Open the console for this control"),
             "ui_ack" => rt.ui.ack(arg(&data, "reqId")?, data["acked"] == true)?,
             "history" => return Ok(json!(rt.store.history()?)),
+            "tenant" => return Ok(json!(self.tenant.as_ref().map(|t| t.status()))),
             "clear" => rt.store.clear_journal()?,
             "prefs" | "key" | "reload_keys" | "auth_status" | "login" | "login_state"
             | "login_control" | "setup_guide" | "list_models" | "test_provider" => {
@@ -1775,6 +1777,11 @@ fn startup(app: &AppHandle) -> Result<()> {
     // without their tools and gets them in a settings update.
     let warm = rt.clone();
     crate::sources::warm_up(move || warm.event("settings", warm.snapshot()));
+    // A tenant build asks its admin once at start; until then the cache or safe defaults hold.
+    let tenant = crate::tenant::Tenant::from_build().map(Arc::new);
+    if let Some(tenant) = tenant.clone() {
+        tauri::async_runtime::spawn(async move { tenant.refresh(&settings::http()).await });
+    }
     let voice = Voice::default();
     let mut hotkey = String::new();
     // Option+Space is free on a stock Mac. On Windows Alt+Space is the system
@@ -1816,6 +1823,7 @@ fn startup(app: &AppHandle) -> Result<()> {
         setup: Default::default(),
         fish_voice_change: Default::default(),
         voice_workspace_widget: Default::default(),
+        tenant,
     });
     // Apply the interactive default before any webview reads its first snapshot.
     if std::env::var_os("REFLEXDESK_START_DRY_RUN").is_none() {
@@ -2233,6 +2241,7 @@ mod control_table {
         stop | console widget |
         studio | console | session network interruptible
         switch_chat | console widget |
+        tenant | console |
         test_provider | console | interruptible
         ui_ack | console |
         voice_close | widget |

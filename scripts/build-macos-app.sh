@@ -15,6 +15,8 @@ while (($#)); do
 done
 name=$(node packs/load.mjs "$pack" productName)
 identifier=$(node packs/load.mjs "$pack" identifier)
+tenant=$(node packs/load.mjs "$pack" tenant)
+admin=$(node packs/load.mjs "$pack" admin)
 # Hover keeps its place in release/. Other packs never touch its files.
 out=release
 if [[ $pack != hover ]]; then out=release/$pack; fi
@@ -59,6 +61,8 @@ CARGO_TARGET_DIR="$(cd "$CARGO_TARGET_DIR" && pwd -P)"
 export MACOSX_DEPLOYMENT_TARGET=14.0
 # The name Rust shows. Always set, so a value from the shell never reaches a build.
 export HOVER_BRAND="$name"
+# A tenant pack's id and admin address, compiled in the same way. Empty for a plain pack.
+export HOVER_TENANT="$tenant" HOVER_ADMIN="$admin"
 # The stripping tool in a portable Rust toolchain resolves LLVM from this directory.
 sysroot="$(rustc --print sysroot)"
 if [[ -f "$sysroot/lib/libLLVM.dylib" ]]; then

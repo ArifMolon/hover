@@ -589,8 +589,16 @@ pub fn data_dir() -> PathBuf {
     isolated_dir().unwrap_or_else(|| {
         dirs::data_local_dir()
             .expect("User application data")
-            .join("ReflexDesk")
+            .join(data_folder(crate::brand::TENANT))
     })
+}
+/// A tenant pack keeps its own folder, so its settings, memory and cache never
+/// mix with the plain build's. A plain pack keeps the folder it always had.
+fn data_folder(tenant: Option<&str>) -> String {
+    match tenant {
+        Some(tenant) => format!("ReflexDesk-{tenant}"),
+        None => "ReflexDesk".into(),
+    }
 }
 /// The OS credential store belongs to the default profile only.
 pub fn use_vault() -> bool {
@@ -904,6 +912,14 @@ pub fn load_prefs(dir: &Path, keys: &Keys) -> Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn default_pack_data_dir_unchanged() {
+        assert_eq!(data_folder(None), "ReflexDesk");
+    }
+    #[test]
+    fn tenant_pack_gets_own_data_dir() {
+        assert_eq!(data_folder(Some("myra-dental")), "ReflexDesk-myra-dental");
+    }
     #[test]
     fn normalized_bases_reject_credentials_and_non_loopback_local_hosts() {
         for (value, wire, expected) in [

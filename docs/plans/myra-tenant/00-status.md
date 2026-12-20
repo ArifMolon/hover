@@ -5,7 +5,7 @@
 - Auth decisions: grill-auth.md (a1 A, a2 A, a3 A, a4 B)
 - Step 4 Slices: done 2026-12-20 (tickets: .scratch/myra-tenant/issues/01..10)
 ## Slices
-- [ ] 01 tracer bullet: Myra pack builds, own data folder, tenant settings from a fixture admin, status row
+- [x] 01 tracer bullet: Myra pack builds, own data folder, tenant settings from a fixture admin, status row
 - [ ] 02 permissions + patient-text gate (blocked by 01)
 - [ ] 03 HTTP MCP source with OAuth (blocked by 01; live sign-in waits on a1, a2)
 - [ ] 04 typed chat uses read-only source tools (blocked by 03; coordinate with sohi-orchestration)

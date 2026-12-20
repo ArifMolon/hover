@@ -10,11 +10,31 @@ export async function loadPack(id = DEFAULT_PACK) {
   const text = await readFile(new URL('pack.json', dir), 'utf8').catch(() => {
     throw Error('Unknown pack ' + id)
   })
-  const { productName, identifier, icon } = JSON.parse(text)
+  const { productName, identifier, icon, tenant = null, admin = null } = JSON.parse(text)
   // Both values reach shell paths, XML and replacement strings.
   if (!/^[A-Za-z][A-Za-z0-9 -]{0,30}$/.test(productName)) throw Error('Invalid productName in ' + id)
   if (!/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/.test(identifier)) throw Error('Invalid identifier in ' + id)
-  return { id, productName, identifier, icon: icon ? fileURLToPath(new URL(icon, dir)) : null }
+  // A tenant pack names the admin it asks for settings; both are compiled in.
+  if (tenant !== null || admin !== null) {
+    if (typeof tenant !== 'string' || !/^[a-z0-9-]{1,40}$/.test(tenant)) throw Error('Invalid tenant in ' + id)
+    if (!adminUrl(admin)) throw Error('Invalid admin in ' + id)
+  }
+  return {
+    id,
+    productName,
+    identifier,
+    icon: icon ? fileURLToPath(new URL(icon, dir)) : null,
+    tenant,
+    admin: admin && admin.replace(/\/+$/, ''),
+  }
+}
+
+// https, or http to this machine only (the local fixture admin).
+function adminUrl(text) {
+  if (typeof text !== 'string' || !URL.canParse(text)) return false
+  const url = new URL(text)
+  if (url.username || url.password || url.search || url.hash || !url.hostname) return false
+  return url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === '127.0.0.1')
 }
 
 // The pack icon on the macOS tile grid, as the console logo and the Dock artwork.
@@ -31,6 +51,6 @@ export async function packArt(pack, overlay = '') {
   )
 }
 
-// node packs/load.mjs <id> <field>, for shell scripts.
+// node packs/load.mjs <id> <field>, for shell scripts. An absent field prints an empty line.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  console.log((await loadPack(process.argv[2]))[process.argv[3]])
+  console.log((await loadPack(process.argv[2]))[process.argv[3]] ?? '')

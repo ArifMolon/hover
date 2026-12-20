@@ -24,6 +24,7 @@ pub mod fish;
 pub mod shell;
 pub mod sources;
 pub mod store;
+pub mod tenant;
 pub mod tools;
 pub mod trace;
 pub mod utterance;

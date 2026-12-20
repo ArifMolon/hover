@@ -11,6 +11,17 @@ pub(crate) use brand;
 
 pub const NAME: &str = brand!();
 
+/// A tenant pack's id and admin address, fixed at build time. A plain pack has neither.
+pub const TENANT: Option<&str> = some(env!("TENANT"));
+pub const ADMIN: Option<&str> = some(env!("ADMIN"));
+const fn some(value: &'static str) -> Option<&'static str> {
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
 /// A regex group for what a user may call the product: `brand`, or Hover, in
 /// any case. Every matcher on user input takes the name from here.
 pub(crate) fn heard(brand: &str) -> String {

@@ -1,0 +1,7 @@
+{
+  "productName": "Myra Agent",
+  "identifier": "com.semroi.myra-agent",
+  "icon": "icon.png",
+  "tenant": "myra-dental",
+  "admin": "http://127.0.0.1:8787"
+}

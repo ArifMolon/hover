@@ -54,6 +54,16 @@ export const forgetId = (cls) => JSON.parse(decodeURIComponent(cls.slice('forget
 export function consoleUI(ctx) {
   const { send, notify, protect, current, save } = ctx
   const config = connections(ctx)
+  // A tenant build's one status row: where its settings came from and how old they are.
+  $('#connections').insertAdjacentHTML('afterbegin', '<p id="tenant-status" class="hint" role="status" hidden></p>')
+  async function showTenant() {
+    const s = await send('tenant')
+    if (!s) return
+    const from = { admin: 'Settings from the admin', cache: 'Saved settings', defaults: 'Built-in safe defaults' }
+    const row = $('#tenant-status')
+    row.textContent = [from[s.source], s.at && 'fetched ' + formatWhen(s.at), s.why].filter(Boolean).join(' · ')
+    row.hidden = false
+  }
   const editor = studio(ctx)
   const handoff = coding(ctx)
   let turnVersion = 0,
@@ -160,6 +170,7 @@ export function consoleUI(ctx) {
     if (name === 'connections') {
       config.panel(panel || undefined)
       config.probe().catch((e) => notify(e, true))
+      showTenant().catch((e) => notify(e, true))
     }
     if (name === 'code' && proposal) handoff.received(goal, proposal)
     if (goal) {
