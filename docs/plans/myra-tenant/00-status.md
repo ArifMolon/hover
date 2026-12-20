@@ -39,3 +39,6 @@
 - How Sohi acts in pages: Accessibility + synthetic events only, guard confirms every Type/Enter, source tools reach only native voice; stdio MCP only (Explore report summarised in spec Implementation Decisions).
 - Taught flows: branch feat/taught-flows (worktree sohi-record), not merged.
 - Lead Journey panel revision: myra-ai docs/plans/panel-lead-journey/ (another session).
+## Close (2026-12-20)
+- Fixed: typed chat answers from sources only in a tenant build (plain Sohi unchanged); tenant settings refresh every 15 min; GLOSSARY: mod A/B/C, takip listesi, ledger. `daily_cap` is already 15 in semroi-admin `tenants/myra-dental.json`.
+- Follow-ups (not built): `forbid_user_sources` permission (Permissions is `deny_unknown_fields`, so an older app would refuse the admin's document once it sends the key: ship the app first, then the admin); `model` from tenant settings is parsed but not applied; mode C typed route and day 1/3/7/14 selection; neutral `Gate` module (kommo imports `whatsapp::Gate`) and the engine tenant-gate submodule split (standards review 1-8); `daily_cap` per consultant instead of per machine.

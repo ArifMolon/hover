@@ -60,7 +60,7 @@ A pack may add `tenant` (`^[a-z0-9-]{1,40}$`) and `admin` (https, or http to `12
 
 # Tenant settings
 
-`tenant::Tenant` asks `GET <admin>/v1/tenants/<tenant>/settings` with the installation token as bearer, validates the v1 document (`tenant::parse`: unknown top-level keys ignored and listed, unknown permission keys refused, another tenant's document refused), caches it as `tenant-settings.json` in the data folder, and falls back to that cache, then to safe defaults.[^tenant-rs] The token comes from the login keychain (service `<tenant>`, account `token`) or, in an isolated profile, `HOVER_TENANT_TOKEN`; it is never cached or put in an error. The shell refreshes once at start and the console's Connections page shows one status row (admin / cache / defaults, fetch time, reason).
+`tenant::Tenant` asks `GET <admin>/v1/tenants/<tenant>/settings` with the installation token as bearer, validates the v1 document (`tenant::parse`: unknown top-level keys ignored and listed, unknown permission keys refused, another tenant's document refused), caches it as `tenant-settings.json` in the data folder, and falls back to that cache, then to safe defaults.[^tenant-rs] The token comes from the login keychain (service `<tenant>`, account `token`) or, in an isolated profile, `HOVER_TENANT_TOKEN`; it is never cached or put in an error. The shell refreshes at start and every 15 minutes (`tenant::REFRESH`), so a central switch-off reaches a running app, and the console's Connections page shows one status row (admin / cache / defaults, fetch time, reason).
 
 # Tenant permissions in the engine
 

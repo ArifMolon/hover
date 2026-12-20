@@ -1889,9 +1889,9 @@ fn startup(app: &AppHandle) -> Result<()> {
     // without their tools and gets them in a settings update.
     let warm = rt.clone();
     crate::sources::warm_up(move || warm.event("settings", warm.snapshot()));
-    // A tenant build asks its admin once at start; until then the cache or safe defaults hold.
-    // Its remote MCP sources come from those settings, at start and again
-    // once the admin has answered.
+    // A tenant build asks its admin at start and every `tenant::REFRESH`,
+    // so a central switch-off reaches a running app; until the first answer
+    // the cache or safe defaults hold. Its remote MCP sources follow each answer.
     let tenant = crate::tenant::Tenant::from_build().map(Arc::new);
     let remote = Remote::default();
     if let Some(tenant) = tenant.clone() {
@@ -1899,8 +1899,11 @@ fn startup(app: &AppHandle) -> Result<()> {
         let (remote, rt) = (remote.clone(), rt.clone());
         tauri::async_runtime::spawn(async move {
             publish_remote(&tenant, &remote, &rt).await;
-            rt.refresh_tenant(&tenant).await;
-            publish_remote(&tenant, &remote, &rt).await;
+            loop {
+                rt.refresh_tenant(&tenant).await;
+                publish_remote(&tenant, &remote, &rt).await;
+                tokio::time::sleep(crate::tenant::REFRESH).await;
+            }
         });
     }
     let voice = Voice::default();

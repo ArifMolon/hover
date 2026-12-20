@@ -136,9 +136,14 @@ impl Source for Panel {
     }
 }
 
-/// One typed request, from an empty profile, with `remote` as the
-/// tenant's sources. Returns the reply and the prompts it caused.
+/// One typed request in a tenant build, from an empty profile, with
+/// `remote` as the tenant's sources. Returns the reply and the prompts it caused.
 async fn typed(remote: Vec<Arc<dyn Source>>, goal: &str) -> (Value, Vec<String>) {
+    typed_in(true, remote, goal).await
+}
+
+/// `typed`, in a tenant build or a plain one.
+async fn typed_in(tenant: bool, remote: Vec<Arc<dyn Source>>, goal: &str) -> (Value, Vec<String>) {
     // The registry and the model are shared: one request at a time.
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = SERIAL.lock().await;
@@ -163,6 +168,11 @@ async fn typed(remote: Vec<Arc<dyn Source>>, goal: &str) -> (Value, Vec<String>)
         Arc::new(|_, _| {}),
     )
     .unwrap();
+    if tenant {
+        rt.set_tenant(Some(Arc::new(reflexdesk::tenant::TenantSettings::safe(
+            "t",
+        ))));
+    }
     let reply = rt
         .run("t1".into(), goal.into(), Origin::Local)
         .await
@@ -208,6 +218,20 @@ async fn without_sources_a_typed_answer_is_one_plain_model_call() {
     assert_eq!(prompts.len(), 1);
     assert!(!prompts[0].contains("tool"), "{}", prompts[0]);
     assert_eq!(reply["answer"], "I have no lead list here.");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plain_sohi_typed_chat_never_offers_or_calls_a_source() {
+    let calls = Arc::new(Mutex::new(vec![]));
+    let (_, prompts) = typed_in(
+        false,
+        vec![Arc::new(Panel::new(&calls))],
+        "Which of my leads are late?",
+    )
+    .await;
+    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(prompts.len(), 1, "one plain model call");
+    assert!(!prompts[0].contains("panel_leads"), "{}", prompts[0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

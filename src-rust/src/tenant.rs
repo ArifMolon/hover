@@ -17,6 +17,8 @@ use std::{
 /// The last good document, in the data folder.
 pub const CACHE: &str = "tenant-settings.json";
 const SCHEMA: u32 = 1;
+/// How often a running tenant build asks its admin again.
+pub const REFRESH: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 const LIMIT: usize = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

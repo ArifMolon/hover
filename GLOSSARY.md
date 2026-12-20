@@ -52,3 +52,9 @@ Domain language for Sohi. Architecture vocabulary (module, interface, seam, adap
 **karar aktivitesi**: İçeriğe bakıp seçim yapan, tek ve dar bir model çağrısıyla tanımlı çıktılarını üreten aktivite. _Avoid_: AI adımı.
 
 **stale**: Kontrolü artık bulunamadığı için yeniden öğretilmesi gereken aktivitenin durumu; akış o aktivitede durur. _Avoid_: bozuk.
+
+**mod A / B / C** (WhatsApp gönderim modları): Tenant izinleri `permissions.whatsapp` altında, `patient_text` açıkken. **A** (`draft`): Sohi mesajı yazar, kullanıcı gönderir. **B** (`send_each`): her gönderim kendi kartıyla onaylanır. **C** (`send_list`): onaylanan bir takip listesi tek kartla, insan hızında aralıklarla gönderilir. _Avoid_: otomatik mesaj, toplu gönderim.
+
+**takip listesi** (grant / list): Mod C'nin onay birimi: sohbet adı ve mesaj çiftleri, tek kartta gösterilir; onaylanınca run bir `ListGrant` tutar ve her öğe yalnızca kendi sohbetine, kendi metniyle bir kez gönderilir. Günlük sınır `daily_cap`'tir (makine başına). _Avoid_: kampanya, broadcast.
+
+**ledger** (Kommo): Bir run içinde Kommo'da kartla onaylanan her değişikliğin kaydı (`kommo::Ledger`): lead, alan, değer ve kartın gördüğü sayfa adresi. Kaydedilmemiş değişiklikler sonraki kartlarda "may also save" olarak görünür. Run'a özeldir; önceki run'ları görmez. _Avoid_: audit log, geçmiş.

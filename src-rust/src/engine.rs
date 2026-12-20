@@ -3802,7 +3802,8 @@ impl Run<'_> {
                     frame
                 });
                 let mut note = None;
-                if !coding && self.origin == Origin::Local {
+                // Only a tenant build answers from sources; plain Sohi's chat stays as it was.
+                if !coding && self.origin == Origin::Local && self.engine.tenant().is_some() {
                     if let Some(sourced) = self.source_evidence(c, &prompt).await? {
                         prompt.push_str(&sourced.prompt);
                         note = sourced.note;
