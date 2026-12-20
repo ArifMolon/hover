@@ -630,8 +630,27 @@ static LANGUAGE: LazyLock<Regex> = LazyLock::new(|| {
 /// the target, a verb that does work, running, files, or opening an app.
 /// Text dictated after a colon is a note's words, not the task.
 fn holds_task(folded: &str) -> bool {
+    // "Make a note to run …": the verb is the note's words.
+    static NOTE_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+        re(r"\b(?:(?:make|take) a note (?:to|that)|note (?:to self|that)|not al\w*)\b")
+    });
+    // "Use bullet lists in your answers", "cevaplarda emoji kullanma": how
+    // to answer, so its verb is not a task's.
+    static ANSWERS: LazyLock<Regex> = LazyLock::new(|| {
+        re(concat!(
+            r"\b(?:in (?:your|the|all|my) (?:answers?|replies|responses?)|",
+            r"when you (?:answer|reply|respond|write)|cevaplar\w*|cevabin\w*|yanitlar\w*|yanitin\w*)\b"
+        ))
+    });
+    static USE: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:use|kullan\w*)\b"));
     let head = folded.split(':').next().unwrap_or_default();
+    let head = NOTE_WORDS.find(head).map_or(head, |m| &head[..m.start()]);
     let head = LANGUAGE.replace_all(head, " ");
+    let head = if ANSWERS.is_match(&head) {
+        USE.replace_all(&head, " ").into_owned()
+    } else {
+        head.into_owned()
+    };
     APP_TARGET.is_match(&head)
         || NOTES_APP.is_match(&head)
         || TASK_VERB.is_match(&head)
@@ -677,7 +696,7 @@ pub fn asks_which_project(text: &str, route: &Route, ctx: &Context) -> bool {
         LazyLock::new(|| re(r"\b(?:in|on|from|for|of) (?:my|our|your) \w+"));
     let folded = unquote(&fold(text));
     route.need == Some(Need::Project)
-        && projects(ctx).count() >= 2
+        && ctx.projects.len() >= 2
         && QUESTION.is_match(&folded)
         && !holds_task(&folded)
         && !OTHER_PLACE.is_match(&folded)
@@ -717,53 +736,90 @@ pub fn names_project(said: &str, project: &str) -> bool {
 }
 
 /// What a project's knowledge records, asked of a project named bare.
-static RECORDED: LazyLock<Regex> = LazyLock::new(|| {
-    re(concat!(
-        r"\b(?:document(?:ed|ation)|conventions?|decisions?|decided|architecture|concepts?|",
-        r"belge\w*|belgelen\w*|kural\w*|mimari\w*)\b"
-    ))
-});
+/// What a project's knowledge records, asked of a project named next to it.
+const RECORD_WORDS: &str = concat!(
+    r"document(?:ed|ation)|conventions?|decisions?|decided|architecture|concepts?|",
+    r"belge\w*|belgelen\w*|kural\w*|mimari\w*"
+);
+/// What a project's knowledge holds, named after the project's name.
+const KNOWLEDGE_NOUNS: &str = concat!(
+    r"glossary\w*|lesson\w*|bundle\w*|knowledge|okf|concepts?|deploy\w*|docs?|documentation|",
+    r"decisions?|conventions?|architecture|rules?|karar\w*|kural\w*|mimari\w*|belge\w*"
+);
+/// The user as the subject: "did I", "my … plans".
+static FIRST_PERSON: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:i|my|me|ben|benim)\b"));
 
-/// Whether a project name is the assistant's own ("Sohi, …"), never a
-/// project's, though a bound folder holds its bundle.
+/// Whether a project name is the assistant's own name. Bare or as an
+/// address ("Sohi, …", "Sohi'den … istiyorum") it is the assistant; in a
+/// project form ("Sohi projesinde", "Hover'ın glossary'sinde") it is the
+/// project a bound folder holds.
 pub fn is_brand(name: &str) -> bool {
     let name = fold(name.trim());
     ["sohi", "hover"].contains(&name.as_str()) || name == fold(crate::brand::brand!())
 }
 
-/// The projects in context, the assistant's own name left out.
-fn projects<'c>(ctx: &'c Context) -> impl Iterator<Item = &'c String> {
-    ctx.projects.iter().filter(|p| !is_brand(p))
-}
-
-/// Whether the words name one of the projects in context.
+/// Whether the words name one of the projects in context, even bare. A
+/// bare brand addresses the assistant, so it names no project.
 fn names_a_project(folded: &str, ctx: &Context) -> bool {
-    projects(ctx).any(|p| names_project(folded, p))
+    ctx.projects
+        .iter()
+        .any(|p| !is_brand(p) && names_project(folded, p))
 }
 
-/// Whether the words name a project as a project, not as a word: with a
-/// suffix ("örnek-app's", "Proje A'da"), next to "project" or "proje"
-/// ("travel projesinde", "in the travel project"), or a name that says
-/// project itself ("Proje A"). A bare "travel" is a word.
+/// A project's words as a pattern: whole words, any separator between.
+fn name_pattern(project: &str) -> Option<String> {
+    let words: Vec<String> = fold(project)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(regex::escape)
+        .collect();
+    (!words.is_empty()).then(|| words.join(r"[^\w]+"))
+}
+
+/// Whether the words name this project as a project, not as a word: next
+/// to "project" or "proje" ("travel projesinde", "in the travel project"),
+/// with `'s` before a knowledge noun ("örnek-app's deploy"), with a Turkish
+/// suffix ("Proje A'da"; the brand only before a knowledge noun, so
+/// "Sohi'den" stays an address), or a name that says project itself. "My
+/// teacher's" is a person's, never the project's.
+fn names_as_project(folded: &str, project: &str) -> bool {
+    let Some(name) = name_pattern(project) else {
+        return false;
+    };
+    if !names_project(folded, project) {
+        return false;
+    }
+    if fold(project).contains("proje") {
+        return true;
+    }
+    let nouns = KNOWLEDGE_NOUNS;
+    let beside = format!(r"\b(?:project|proje)\w*\s+{name}\b|\b{name}\s+(?:project|proje)\w*");
+    let owned = format!(r"\b{name}'s\s+(?:[\w-]+\s+)?(?:{nouns})\b");
+    let mine = format!(r"\b(?:my|your|our|his|her|their)\s+{name}'s\b");
+    let suffix = if is_brand(project) {
+        format!(r"\b{name}'(?:[^s\W]\w*|s\w+)\s+(?:[\w-]+\s+)?(?:{nouns})\b")
+    } else {
+        format!(r"\b{name}'(?:[^s\W]\w*|s\w+)")
+    };
+    re(&beside).is_match(folded)
+        || re(&owned).is_match(folded) && !re(&mine).is_match(folded)
+        || re(&suffix).is_match(folded)
+}
+
+/// Whether the words name a project as a project, or ask what a project
+/// records with the name next to the record word ("conventions documented
+/// for travel", "travel's decisions"), the user not the subject.
 fn names_a_project_as_one(folded: &str, ctx: &Context) -> bool {
-    projects(ctx).any(|p| {
-        let words: Vec<String> = fold(p)
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(regex::escape)
-            .collect();
-        if words.is_empty() || !names_project(folded, p) {
-            return false;
-        }
-        if words.iter().any(|w| w.starts_with("proje")) {
-            return true;
-        }
-        let name = words.join(r"[^\w]+");
-        re(&format!(
-            r"\b(?:project|proje)\w*\s+{name}\b|\b{name}(?:'\w+|\s+(?:project|proje)\w*)"
-        ))
-        .is_match(folded)
-    })
+    ctx.projects.iter().any(|p| names_as_project(folded, p))
+        || !FIRST_PERSON.is_match(folded)
+            && ctx.projects.iter().filter(|p| !is_brand(p)).any(|p| {
+                name_pattern(p).is_some_and(|name| {
+                    re(&format!(
+                        r"\b(?:{RECORD_WORDS})\b(?:\s+[\w-]+){{0,2}}\s+(?:for|of|in|about|on)\s+(?:the\s+)?{name}\b|\b{name}(?:'\w+)?\s+(?:{RECORD_WORDS})\b"
+                    ))
+                    .is_match(folded)
+                })
+            })
 }
 
 /// The owner the words name, and the rule that saw it.
@@ -771,11 +827,14 @@ fn named_owner(folded: &str, ctx: &Context) -> Option<(Owner, &'static str)> {
     // A bare project name is a word ("when I travel"): it never outranks a
     // preference or Sohi's own history, unless what a project records is
     // asked of it ("What conventions are documented for örnek-app?").
-    let project = names_a_project_as_one(folded, ctx)
-        || names_a_project(folded, ctx) && RECORDED.is_match(folded);
     let preference = PREFERENCE.is_match(folded)
         || PERSONAL.is_match(folded)
         || LEANING.is_match(folded) && SELF.is_match(folded);
+    // A project form alone loses to a save command or a preference: "my
+    // teacher's …" said to remember is the user's fact.
+    let project = names_a_project_as_one(folded, ctx)
+        && !preference
+        && !matches!(command(folded), Some((true, _)));
     if HONCHO.is_match(folded) {
         Some((Owner::Honcho, "honcho"))
     } else if KNOWLEDGE.is_match(folded) || project {
@@ -921,8 +980,9 @@ pub fn rules(text: &str, ctx: &Context) -> Verdict {
             // A project question that names none, with no single project in
             // context, asks which one first.
             let project_known = names_a_project(&rest, ctx)
+                || names_a_project_as_one(&rest, ctx)
                 || THIS_PROJECT.is_match(&rest)
-                || projects(ctx).count() == 1;
+                || ctx.projects.len() == 1;
             if owner == Owner::Knowledge && op == Op::Read && !project_known {
                 route.need = Some(Need::Project);
             }

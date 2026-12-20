@@ -317,6 +317,11 @@ async fn the_held_out_paraphrases_are_scored_without_a_model() {
     let held_out = fixture("memory-router-heldout.json");
     let scored = score(&held_out, &Mock::default()).await;
     assert!(scored.len() >= 20);
+    // G-L2: every row right with Arif's real project names too.
+    let real: Vec<String> = REAL_PROJECTS.iter().map(|p| p.to_string()).collect();
+    let scored = score_in(&held_out, &Mock::default(), &real).await;
+    let right = scored.iter().filter(|s| s.right).count();
+    assert_eq!(right, scored.len(), "real names: {right}/{}", scored.len());
 }
 
 /// Words that name their owner are routed by a local rule, with no model.
@@ -3530,7 +3535,7 @@ async fn addressing_sohi_by_name_still_saves_a_preference() {
         .await
         .unwrap();
     assert_eq!(
-        reply["message"], "Hangi proje? travel, teacher, örnek-app, Proje A",
+        reply["message"], "Hangi proje? sohi, travel, teacher, hover, örnek-app, Proje A",
         "{reply}"
     );
 }
@@ -3555,4 +3560,184 @@ async fn a_typed_task_with_a_knowledge_word_asks_no_project() {
         }
         assert!(knowledge.asked.lock().unwrap().is_empty(), "{said}");
     }
+}
+
+// --- Follow-up 2: the round-2 review's findings (CLOSE-fix-review2.md) ---
+
+fn real_ctx_rules(said: &str, names: &[&str]) -> Option<(Owner, Op, Option<Need>)> {
+    let projects: Vec<String> = names.iter().map(|p| p.to_string()).collect();
+    let ctx = Context {
+        projects: &projects,
+        ..Default::default()
+    };
+    match rules(said, &ctx) {
+        Verdict::Memory(route, _) => Some((route.owner, route.op, route.need)),
+        _ => None,
+    }
+}
+
+/// G-M2: the assistant's own projects are named in a project form; only
+/// "Sohi, …" as an address or bare is the assistant.
+#[tokio::test]
+async fn the_assistants_own_projects_can_be_named() {
+    for said in [
+        "Sohi projesinin glossary'sinde route ne demek?",
+        "Hover projesinde hangi mimari kararlar alındı?",
+        "Sohi projesinde hangi kararlar var?",
+        "Hover'ın glossary'sinde seam ne demek?",
+        "What are hover's decisions on the seams?",
+    ] {
+        assert_eq!(
+            real_ctx_rules(said, &REAL_PROJECTS),
+            Some((Owner::Knowledge, Op::Read, None)),
+            "{said}"
+        );
+    }
+    assert_eq!(
+        real_ctx_rules("Sohi, bundan sonra bana kısa cevap ver.", &REAL_PROJECTS),
+        Some((Owner::Honcho, Op::Write, None))
+    );
+    // As an address the brand names no project: still asked which one.
+    assert_eq!(
+        real_ctx_rules("Sohi, hangi servis hangi bundle'a bağlı?", &REAL_PROJECTS),
+        Some((Owner::Knowledge, Op::Read, Some(Need::Project)))
+    );
+    // Typed and spoken: the named bundle is read, nothing is asked.
+    for said in [
+        "Sohi projesinin glossary'sinde route ne demek?",
+        "Hover'ın glossary'sinde seam ne demek?",
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let knowledge = projects_named(&mut rt, &REAL_PROJECTS);
+        let reply = rt
+            .run("b1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert!(
+            !reply["message"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("Hangi proje"),
+            "{said}: {reply}"
+        );
+        let spoken = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": said }))
+            .await
+            .unwrap();
+        assert!(
+            !spoken["message"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("Hangi proje"),
+            "{said}: {spoken}"
+        );
+        assert_eq!(knowledge.asked.lock().unwrap().len(), 2, "{said}");
+    }
+}
+
+/// G-M1: "my teacher's" is a person's, not the teacher project's. A save
+/// command keeps saving, typed and spoken, with `teacher` bound.
+#[tokio::test]
+async fn a_possessive_after_my_is_never_a_project() {
+    for said in [
+        "Remember my teacher's name is Ayla.",
+        "Remember that my teacher's favourite colour is green.",
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        projects_named(&mut rt, &REAL_PROJECTS);
+        let reply = rt
+            .run("g1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], "memory.save", "{said}: {reply}");
+        assert_eq!(reply["saved"], true, "{said}: {reply}");
+        assert_eq!(local_facts(&rt).len(), 1, "{said}");
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        projects_named(&mut rt, &REAL_PROJECTS);
+        let spoken = spoken_save(&rt, json!({ "fact": said })).await;
+        assert_eq!(spoken["saved"], true, "{said}: {spoken}");
+        assert_eq!(local_facts(&rt).len(), 1, "{said}");
+    }
+    // A project form with no knowledge cue loses to the save command.
+    assert_eq!(
+        real_ctx_rules(
+            "Remember that örnek-app's deploy is on Friday.",
+            &REAL_PROJECTS
+        ),
+        Some((Owner::Local, Op::Write, None))
+    );
+    let got = real_ctx_rules("What's my teacher's phone number?", &REAL_PROJECTS);
+    assert!(got.is_none_or(|(o, _, _)| o != Owner::Knowledge), "{got:?}");
+    // A knowledge noun after the name keeps it a project.
+    for said in [
+        "What do we know about örnek-app's deploy?",
+        "What does travel's glossary say about visas?",
+    ] {
+        let got = real_ctx_rules(said, &REAL_PROJECTS);
+        assert!(
+            matches!(got, Some((Owner::Knowledge, _, _))),
+            "{said}: {got:?}"
+        );
+    }
+}
+
+/// G-L1: a preference about answers passes the task gate, typed and
+/// spoken; a note's own words may hold a verb. The round-1 tasks stay.
+#[tokio::test]
+async fn an_answer_preference_and_a_notes_verb_are_not_tasks() {
+    for said in [
+        "From now on, use bullet lists in your answers.",
+        "Always use metric units when you answer.",
+        "Bundan sonra cevaplarda emoji kullanma.",
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+        let reply = rt
+            .run("l1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], "memory.write", "{said}: {reply}");
+        assert_eq!(honcho.saved.lock().unwrap().len(), 1, "{said}");
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+        let spoken = spoken_save(&rt, json!({ "fact": said })).await;
+        assert_eq!(spoken["saved"], true, "{said}: {spoken}");
+        assert_eq!(honcho.saved.lock().unwrap().len(), 1, "{said}");
+    }
+    for said in [
+        "Make a note to run the migration on Friday.",
+        "Make a note that we should switch the teacher app to Postgres.",
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let notes = pad(&mut rt, "notes", Access::Append, false);
+        let reply = rt
+            .run("l2".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], "memory.write", "{said}: {reply}");
+        assert_eq!(notes.saved.lock().unwrap().len(), 1, "{said}");
+    }
+}
+
+/// G-L2: what a project records is asked of the project, not of the user:
+/// the record word sits next to the name, with no "my" and no "I".
+#[test]
+fn a_record_word_needs_the_project_next_to_it() {
+    for said in [
+        "What decisions did I make about travel?",
+        "What's the architecture of my travel plans for summer?",
+        "Which decisions about travel did I make?",
+    ] {
+        let got = real_ctx_rules(said, &REAL_PROJECTS);
+        assert!(
+            got.is_none_or(|(o, _, _)| o != Owner::Knowledge),
+            "{said}: {got:?}"
+        );
+    }
+    assert!(matches!(
+        real_ctx_rules(
+            "What conventions are documented for travel?",
+            &REAL_PROJECTS
+        ),
+        Some((Owner::Knowledge, Op::Read, _))
+    ));
 }
