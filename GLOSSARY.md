@@ -14,7 +14,7 @@ Domain language for Sohi. Architecture vocabulary (module, interface, seam, adap
 
 **tool kaynağı**: Hover'ın tool kataloğuna dışarıdan tool ekleyen şey; her dış uygulama (Orca, OMP…) bir adapter ile bağlanır. _Avoid_: plugin, entegrasyon.
 
-**MCP client**: Başka bir uygulamanın MCP server'ına bağlanıp onun tool'larını çağıran taraf. Hover bugün sadece MCP server; client değil.
+**MCP client**: Başka bir uygulamanın MCP server'ına bağlanıp onun tool'larını çağıran taraf. Sohi hem MCP server hem client: kullanıcının `mcp-servers.json` dosyasında listelediği stdio server'lar birer tool kaynağı olur.
 
 **hafıza kaynağı**: Hover'ın okuduğu ya da yazdığı bir bilgi deposu: Honcho, bir projenin OKF bundle'ı, Obsidian vault'u ya da Hover'ın kendi yerel deposu. _Avoid_: memory backend.
 
