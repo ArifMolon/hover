@@ -4,14 +4,10 @@
 //! The first answer wins; a link that says
 //! "not memory" ends the chain. Policy still runs on every answer, in
 //! `route::decide`.
-use super::route::{fold, Classifier, Context, Op, Owner};
+use super::route::{Classifier, Context, Op, Owner};
 use crate::{decision, engine::Session, providers, trace};
 use async_trait::async_trait;
-use regex::Regex;
-use std::{
-    sync::{LazyLock, Mutex},
-    time::Duration,
-};
+use std::{sync::Mutex, time::Duration};
 
 /// A model's owner and op count only at this confidence or above. Not tuned
 /// on data yet.
@@ -171,31 +167,6 @@ impl Ask for MainModel<'_> {
     }
 }
 
-/// The sources the words name outright. A model may not move the words to
-/// another one.
-fn named(text: &str) -> Vec<Owner> {
-    static NAMES: LazyLock<[(Owner, Regex); 3]> = LazyLock::new(|| {
-        let re = |pattern: &str| Regex::new(pattern).unwrap();
-        [
-            (Owner::Honcho, re(r"\bhoncho")),
-            (
-                Owner::Notes,
-                re(r"\b(?:obsidian|vault\w*|notes\b|notlar\w*|notum\w*)"),
-            ),
-            (
-                Owner::Knowledge,
-                re(r"\b(?:knowledge|glossary\w*|lesson\w*|bundle\w*|okf\b)"),
-            ),
-        ]
-    });
-    let folded = fold(text);
-    NAMES
-        .iter()
-        .filter(|(_, name)| name.is_match(&folded))
-        .map(|(owner, _)| *owner)
-        .collect()
-}
-
 /// Links asked in order until one answers.
 pub struct Chain<'a> {
     links: Vec<Box<dyn Ask + 'a>>,
@@ -230,7 +201,9 @@ impl Classifier for Chain<'_> {
         *self.answered.lock().unwrap()
     }
     async fn classify(&self, text: &str, ctx: &Context<'_>) -> Option<(Owner, Op)> {
-        let named = named(text);
+        // The sources the words name outright: a model may not move the
+        // words to another one.
+        let named = super::route::named_sources(text);
         for link in &self.links {
             match link.ask(text, ctx).await {
                 // Another source than the words name: no answer.

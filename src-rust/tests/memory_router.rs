@@ -3224,3 +3224,64 @@ async fn a_project_question_that_names_none_asks_which_project() {
     assert_eq!(reply["matches"].as_array().unwrap().len(), 1, "{reply}");
     assert_eq!(knowledge.asked.lock().unwrap().len(), 2);
 }
+
+/// P-4: a project is named by its words, whole and in order, by the router
+/// and the actor alike: a short name inside another word names nothing.
+#[tokio::test]
+async fn a_project_is_named_by_whole_words_only() {
+    let projects = vec!["app".to_owned(), "Proje A".to_owned()];
+    let ctx = Context {
+        projects: &projects,
+        ..Default::default()
+    };
+    let never = Mock::default();
+    let (route, _) = decide("What happened in the last session?", &ctx, &never)
+        .await
+        .unwrap();
+    assert_eq!(route.owner, Owner::Local);
+    for said in ["What do we know about app's deploy?", "Proje A'da ne var?"] {
+        assert!(
+            matches!(rules(said, &ctx), Verdict::Memory(r, _) if r.owner == Owner::Knowledge),
+            "{said}"
+        );
+    }
+    // "proje ab" is not "Proje A".
+    let only_a = vec!["Proje A".to_owned()];
+    let ctx = Context {
+        projects: &only_a,
+        ..Default::default()
+    };
+    assert!(
+        !matches!(rules("Proje ab'de ne var?", &ctx), Verdict::Memory(r, _) if r.owner == Owner::Knowledge)
+    );
+}
+
+/// C-M2: the chain's guard knows every source name the rules know. "My
+/// journal" is the notes, so a model may not move it to the local store.
+#[tokio::test]
+async fn a_model_cannot_move_a_journal_to_another_source() {
+    let (local, _) = link("decision 2", |_| Answer::Memory(Owner::Local, Op::Write));
+    let chain = Chain::new(vec![local]);
+    for said in ["Attach this to my journal.", "Bunu notuma iliştir."] {
+        let got = decide(said, &Context::default(), &chain).await;
+        assert!(
+            got.as_ref().is_none_or(|(r, _)| r.owner != Owner::Local),
+            "{said}: {:?}",
+            got.map(|(r, _)| (r.owner, r.op))
+        );
+    }
+}
+
+/// A file task in this project stays a task: writing the README is not a
+/// rule for the project's knowledge.
+#[test]
+fn a_readme_task_in_this_project_is_not_a_project_rule() {
+    use reflexdesk::engine::preview::{preview, Context};
+    for said in [
+        "Bu projede README'yi İngilizce yaz.",
+        "In this project, always write the README in English.",
+    ] {
+        let route = preview(said, Context::default()).route;
+        assert!(!route.starts_with("memory."), "{said}: {route}");
+    }
+}

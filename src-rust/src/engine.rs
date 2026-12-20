@@ -87,24 +87,23 @@ pub(crate) enum MemoryCall<'a> {
 /// `projects` are the bound projects, as the router's context names them.
 pub(crate) fn memory_call<'a>(goal: &'a str, projects: &[String]) -> Option<MemoryCall<'a>> {
     use crate::memory::route::{
-        clear, clear_write, fold, policy, rules, this_project, Context, Kind, Op, Owner, Route,
-        Verdict,
+        clear, clear_write, fold, named_sources, policy, rules, this_project, Context, Kind, Op,
+        Owner, Route, Verdict,
     };
-    // Project knowledge named by its name, not by "this project": a typed
-    // file task in the project ("Bu projede README'yi yaz") stays a task.
-    static KNOWLEDGE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\b(?:glossary|lesson|bundle|okf|knowledge|we decided|karar)").unwrap()
-    });
+    // A decision recorded in the project, named without a source name.
+    static DECIDED: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?:we decided|karar)").unwrap());
     // A delete of something Sohi keeps, not of a tab, a network or a file.
     static KEPT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
-            r"\b(?:facts?|memor(?:y|ies)|hafiza\w*|kayd\w*|kayit\w*|honcho\w*|",
+            r"\b(?:facts?|memor(?:y|ies)|hafiza\w*|kayd\w*|kayit\w*|",
             r"what (?:do )?you (?:know|remember))\b"
         ))
         .unwrap()
     });
-    // The vault, or a note itself, as the thing written or deleted; "in my
-    // notes" alone may be any notes app, so the task keeps its lane.
+    // The vault, or a note itself, as the thing written or deleted: narrower
+    // than the notes' source names on purpose, since "in my notes" alone may
+    // be any notes app, so the task keeps its lane.
     static NOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\b(?:obsidian|vault\w*|notum\w*|notlarim\w*|nota|notu)\b").unwrap()
     });
@@ -127,6 +126,7 @@ pub(crate) fn memory_call<'a>(goal: &'a str, projects: &[String]) -> Option<Memo
                 Op::Delete
                     if clear(goal)
                         || route.kind == Kind::Workflow
+                        || named_sources(goal).contains(&Owner::Honcho)
                         || KEPT.is_match(&fold(goal)) =>
                 {
                     return Some(MemoryCall::Forget(route, rule))
@@ -136,12 +136,16 @@ pub(crate) fn memory_call<'a>(goal: &'a str, projects: &[String]) -> Option<Memo
                         return Some(MemoryCall::Refuse(route, rule));
                     }
                 }
-                Op::Refuse if clear(goal) || KNOWLEDGE.is_match(&fold(goal)) => {
-                    return Some(MemoryCall::Refuse(route, rule))
-                }
-                // A rule for this project ("Bu projede commit … yaz") is
-                // refused with where it belongs, not run as a task.
-                Op::Refuse if route.owner == Owner::Knowledge && this_project(goal) => {
+                // Project knowledge named by name ("lesson", "glossary"), by
+                // "this project" ("Bu projede commit … yaz") or by a decision:
+                // refused with where it belongs. A file task there ("README")
+                // is the file tools' work and never reaches this.
+                Op::Refuse
+                    if clear(goal)
+                        || named_sources(goal).contains(&Owner::Knowledge)
+                        || this_project(goal)
+                        || DECIDED.is_match(&fold(goal)) =>
+                {
                     return Some(MemoryCall::Refuse(route, rule))
                 }
                 // The old "remember …" command keeps its own save below.

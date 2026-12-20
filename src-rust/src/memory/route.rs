@@ -496,7 +496,7 @@ static RUN: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:run|çaliştir\w*)\b"))
 /// Sohi's history.
 static FILES: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"\b(?:files?|dosya\w*|folders?|klasör\w*|director(?:y|ies)|dizin\w*|repos?|repositor(?:y|ies)|pdf|screenshots?|desktop|masaüst\w*|downloads|indirilenler\w*)\b",
+        r"\b(?:files?|dosya\w*|readme\w*|folders?|klasör\w*|director(?:y|ies)|dizin\w*|repos?|repositor(?:y|ies)|pdf|screenshots?|desktop|masaüst\w*|downloads|indirilenler\w*)\b",
     )
 });
 /// A request that starts by opening an app is desktop work, whatever it
@@ -514,13 +514,44 @@ static MEMORY_PLACE: LazyLock<Regex> = LazyLock::new(|| {
         r"\b(?:obsidian|vault\w*|honcho\w*|memory|hafiza\w*|glossary\w*|lesson\w*|bundle\w*|knowledge|workflow\w*)",
     )
 });
-/// A memory source named by its name, not by a cue like "this project".
+/// Each outside source as named by its name, not by a cue like "this
+/// project": the one list the rules, the classifier chain's guard and the
+/// run path share.
+const SOURCE_NAMES: [(Owner, &str); 3] = [
+    (Owner::Honcho, r"honcho\w*"),
+    (
+        Owner::Notes,
+        r"obsidian|vault\w*|journal|notes?|notlar\w*|notum\w*|notu\w*|nota",
+    ),
+    (
+        Owner::Knowledge,
+        r"glossary\w*|lesson\w*|bundle\w*|okf|knowledge",
+    ),
+];
+static NAMED: LazyLock<Vec<(Owner, Regex)>> = LazyLock::new(|| {
+    SOURCE_NAMES
+        .iter()
+        .map(|(owner, names)| (*owner, re(&format!(r"\b(?:{names})\b"))))
+        .collect()
+});
+/// A memory source named by its name, or Sohi's own memory and workflows.
 static NAMED_SOURCE: LazyLock<Regex> = LazyLock::new(|| {
-    re(concat!(
-        r"\b(?:honcho\w*|obsidian|vault\w*|journal|notes?|notlar\w*|notum\w*|notu\w*|nota|",
-        r"glossary\w*|lesson\w*|bundle\w*|okf|knowledge|memory|hafiza\w*|workflow\w*)\b"
+    let names: Vec<&str> = SOURCE_NAMES.iter().map(|(_, names)| *names).collect();
+    re(&format!(
+        r"\b(?:{}|memory|hafiza\w*|workflow\w*)\b",
+        names.join("|")
     ))
 });
+
+/// The outside sources the words name by their names.
+pub fn named_sources(text: &str) -> Vec<Owner> {
+    let folded = unquote(&fold(text));
+    NAMED
+        .iter()
+        .filter(|(_, names)| names.is_match(&folded))
+        .map(|(owner, _)| *owner)
+        .collect()
+}
 /// "This project", "bu projede": the project in front of the user.
 static THIS_PROJECT: LazyLock<Regex> =
     LazyLock::new(|| re(r"\b(?:this (?:project|repo)|bu (?:proje|repo)\w*)"));
@@ -609,17 +640,28 @@ pub fn lists_workflows(text: &str) -> bool {
     }
 }
 
+/// Whether the words name the project: its words, in order, among theirs
+/// ("Proje A'da" names `Proje A`; "happen" does not name `app`).
+pub fn names_project(said: &str, project: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        fold(text)
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (said, project) = (words(said), words(project));
+    !project.is_empty() && said.windows(project.len()).any(|w| w == project.as_slice())
+}
+
 /// Whether the words name one of the projects in context.
-fn names_project(folded: &str, ctx: &Context) -> bool {
-    ctx.projects
-        .iter()
-        .map(|p| fold(p))
-        .any(|p| !p.is_empty() && folded.contains(&p))
+fn names_a_project(folded: &str, ctx: &Context) -> bool {
+    ctx.projects.iter().any(|p| names_project(folded, p))
 }
 
 /// The owner the words name, and the rule that saw it.
 fn named_owner(folded: &str, ctx: &Context) -> Option<(Owner, &'static str)> {
-    let project = names_project(folded, ctx);
+    let project = names_a_project(folded, ctx);
     let preference = PREFERENCE.is_match(folded)
         || PERSONAL.is_match(folded)
         || LEANING.is_match(folded) && SELF.is_match(folded);
@@ -750,7 +792,7 @@ pub fn rules(text: &str, ctx: &Context) -> Verdict {
             let mut route = Route::new(owner, op, text);
             // A project question that names none, with no single project in
             // context, asks which one first.
-            let project_known = names_project(&rest, ctx)
+            let project_known = names_a_project(&rest, ctx)
                 || THIS_PROJECT.is_match(&rest)
                 || ctx.projects.len() == 1;
             if owner == Owner::Knowledge && op == Op::Read && !project_known {

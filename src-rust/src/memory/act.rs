@@ -6,8 +6,8 @@
 //! card and deletes only after yes. What policy refuses is said, never
 //! carried out.
 use super::route::{
-    decide, fold, lang, policy, rules, By, Classifier, Context, Kind, Lang, Need, Op, Owner, Route,
-    Verdict,
+    decide, fold, lang, names_project, policy, rules, By, Classifier, Context, Kind, Lang, Need,
+    Op, Owner, Route, Verdict,
 };
 use super::{cut, interleave, Access, Hit, MemorySource};
 use crate::{
@@ -235,20 +235,6 @@ fn summary(hits: &[Hit], date: &str) -> Option<String> {
 fn project_of(hit: &Hit) -> Option<&str> {
     let first = hit.body.lines().next()?;
     Some(first.strip_prefix("Project ")?.split_once(": ")?.0)
-}
-
-/// Whether the words name the project: its words, in order, among theirs
-/// ("Proje A'da" names `A` and `Proje A`).
-fn names_project(said: &str, project: &str) -> bool {
-    let words = |text: &str| -> Vec<String> {
-        fold(text)
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(str::to_owned)
-            .collect()
-    };
-    let (said, project) = (words(said), words(project));
-    !project.is_empty() && said.windows(project.len()).any(|w| w == project.as_slice())
 }
 
 /// Today in local time, as `YYYY-MM-DD`.
