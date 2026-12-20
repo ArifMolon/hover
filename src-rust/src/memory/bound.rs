@@ -365,6 +365,12 @@ impl<T: Default + Send + Sync + 'static> Index<T> {
         state.generation += 1;
     }
 
+    /// The last build as it is, starting no scan: for a reader on every
+    /// request that must not cost a rescan.
+    pub fn last(&self) -> Arc<T> {
+        self.inner.state.lock().unwrap().value.clone()
+    }
+
     /// Scans and builds now, on this thread.
     pub fn refresh(&self) -> Arc<T> {
         self.inner.refresh();
@@ -767,5 +773,29 @@ mod tests {
         // Fresh for a minute: a new bundle shows only after a refresh.
         assert_eq!(*index.current(), 1);
         assert_eq!(*index.refresh(), 2);
+    }
+
+    /// F-L1: the last build, read on every request, starts no scan.
+    #[test]
+    fn reading_the_last_build_starts_no_scan() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static BUILT: AtomicUsize = AtomicUsize::new(0);
+        let root = tempfile::tempdir().unwrap();
+        bundle(root.path(), "a");
+        let config = Config {
+            folders: vec![root.path().to_owned()],
+            ..Config::default()
+        };
+        let index = Index::new(config, Limits::default(), |found| {
+            BUILT.fetch_add(1, Ordering::SeqCst);
+            found.bundles.len()
+        });
+        for _ in 0..3 {
+            assert_eq!(*index.last(), 0);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(BUILT.load(Ordering::SeqCst), 0, "a scan started");
+        assert_eq!(*index.refresh(), 1);
+        assert_eq!(*index.last(), 1);
     }
 }
