@@ -991,7 +991,6 @@ fn save<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
         let ctx = Context {
             projects: &projects,
             hint,
-            ..Default::default()
         };
         rt.save_or_forget(r.input, ctx, By::Model("voice tool"), &Confirm(rt))
             .await
@@ -1023,7 +1022,6 @@ fn recall<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
         let ctx = Context {
             projects: &projects,
             hint: r.args["source"].as_str().and_then(Owner::parse),
-            ..Default::default()
         };
         // What the rules leave unsure: the source hint, Decision 2, the main model.
         let (k, p) = (rt.secrets(), rt.preferences());
