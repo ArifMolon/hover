@@ -221,8 +221,11 @@ pub fn memory_request(said: &str) -> Value {
     }})
 }
 
+/// One choice question's answer and its confidence.
+pub type Chosen = (String, f64);
+
 /// The owner and op chosen, each with its confidence, and usage.
-pub fn memory_answer(v: &Value) -> Result<((String, f64), (String, f64), Usage)> {
+pub fn memory_answer(v: &Value) -> Result<(Chosen, Chosen, Usage)> {
     let owner = choice(&v["answers"]["owner"])?;
     let op = choice(&v["answers"]["op"])?;
     ensure!(
