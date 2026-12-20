@@ -3282,6 +3282,10 @@ fn a_readme_task_in_this_project_is_not_a_project_rule() {
     for said in [
         "Bu projede README'yi İngilizce yaz.",
         "In this project, always write the README in English.",
+        // Work in the project is not a fact for its knowledge either.
+        "Bu projede yeni bir endpoint ekle.",
+        "Add a login page to this project.",
+        "Create a new component in this project.",
     ] {
         let route = preview(said, Context::default()).route;
         assert!(!route.starts_with("memory."), "{said}: {route}");

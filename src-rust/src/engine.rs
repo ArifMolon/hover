@@ -130,14 +130,15 @@ pub(crate) fn memory_call<'a>(goal: &'a str, projects: &[String]) -> Option<Memo
                         return Some(MemoryCall::Refuse(route, rule));
                     }
                 }
-                // Project knowledge named by name ("lesson", "glossary"), by
-                // "this project" ("Bu projede commit … yaz") or by a decision:
+                // Project knowledge named by name ("lesson", "glossary"), a
+                // rule for this project ("Bu projede commit … yaz"; not work
+                // in it, "Bu projede endpoint ekle") or a decision:
                 // refused with where it belongs. A file task there ("README")
                 // is the file tools' work and never reaches this.
                 Op::Refuse
                     if clear(goal)
                         || named_sources(goal).contains(&Owner::Knowledge)
-                        || this_project(goal)
+                        || this_project(goal) && route.kind == Kind::Preference
                         || DECIDED.is_match(&fold(goal)) =>
                 {
                     return Some(MemoryCall::Refuse(route, rule))
