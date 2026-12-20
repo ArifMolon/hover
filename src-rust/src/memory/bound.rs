@@ -124,7 +124,8 @@ pub struct Found {
 }
 
 /// Walks the bound folders and the included paths. Symbolic links, hidden
-/// folders and build output are never opened.
+/// folders, build output and linked git worktrees are never opened; an
+/// included path is read even when it is a worktree.
 pub fn scan(config: &Config, limits: Limits) -> Found {
     let deadline = Instant::now() + limits.budget;
     let mut found = Found::default();
@@ -134,7 +135,7 @@ pub fn scan(config: &Config, limits: Limits) -> Found {
             found.partial = true;
             break;
         }
-        if config.excluded(&dir) {
+        if config.excluded(&dir) || worktree(&dir) {
             continue;
         }
         classify(&dir, &mut found);
@@ -170,6 +171,21 @@ pub fn scan(config: &Config, limits: Limits) -> Found {
         list.dedup();
     }
     found
+}
+
+/// A linked worktree is another checkout of a project bound elsewhere: its
+/// `.git` is a file pointing into the main repo's `.git/worktrees/`. A
+/// submodule's points into `.git/modules/` and is a project of its own.
+fn worktree(dir: &Path) -> bool {
+    let git = dir.join(".git");
+    if !std::fs::symlink_metadata(&git).is_ok_and(|m| m.is_file() && m.len() <= 4096) {
+        return false;
+    }
+    std::fs::read_to_string(git).is_ok_and(|text| {
+        text.lines()
+            .filter_map(|line| line.strip_prefix("gitdir:"))
+            .any(|dir| dir.trim().replace('\\', "/").contains(".git/worktrees/"))
+    })
 }
 
 fn classify(dir: &Path, found: &mut Found) {
@@ -362,6 +378,41 @@ mod tests {
             Limits::default(),
         );
         assert_eq!(found.bundles, [kept]);
+    }
+
+    #[test]
+    fn a_linked_worktree_is_skipped_and_a_submodule_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let main = bundle(root, "app");
+        fs::create_dir_all(root.join("app/.git")).unwrap();
+        bundle(root, "app-wt/feature");
+        bundle(root, "app-wt/feature/apps/web");
+        fs::write(
+            root.join("app-wt/feature/.git"),
+            format!("gitdir: {}/app/.git/worktrees/feature\n", root.display()),
+        )
+        .unwrap();
+        let sub = bundle(root, "app/vendor/agency");
+        fs::write(
+            root.join("app/vendor/agency/.git"),
+            "gitdir: ../../.git/modules/vendor/agency\n",
+        )
+        .unwrap();
+        let config = Config {
+            folders: vec![root.to_owned()],
+            ..Config::default()
+        };
+        assert_eq!(scan(&config, Limits::default()).bundles, [main, sub]);
+        // Naming a worktree in `include` still reads it.
+        let config = Config {
+            include: vec![root.join("app-wt/feature")],
+            ..config
+        };
+        let found = scan(&config, Limits::default());
+        assert!(found
+            .bundles
+            .contains(&root.join("app-wt/feature/docs/knowledge")));
     }
 
     #[test]
