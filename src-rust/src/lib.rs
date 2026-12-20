@@ -29,6 +29,7 @@ pub mod tools;
 pub mod trace;
 pub mod utterance;
 pub mod voice;
+pub mod whatsapp;
 pub mod workspace;
 
 pub mod workflow;
