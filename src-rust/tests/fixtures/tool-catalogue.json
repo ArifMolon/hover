@@ -50,6 +50,12 @@
         "reach": "voice"
       },
       {
+        "icon": "play",
+        "label": "Run taught flow",
+        "name": "run_taught_flow",
+        "reach": "native"
+      },
+      {
         "icon": "image-square",
         "label": "Generate image",
         "name": "generate_image",
@@ -425,6 +431,25 @@
     },
     {
       "behavior": "BLOCKING",
+      "description": "Run a flow the user taught by recording it. flow is the saved flow's exact name; inputs is a JSON object with the values the flow asks for. Steps that cannot be undone ask the user first.",
+      "name": "run_taught_flow",
+      "parameters": {
+        "properties": {
+          "flow": {
+            "type": "STRING"
+          },
+          "inputs": {
+            "type": "STRING"
+          }
+        },
+        "required": [
+          "flow"
+        ],
+        "type": "OBJECT"
+      }
+    },
+    {
+      "behavior": "BLOCKING",
       "description": "Generate a new image with Nano Banana 3 and load it directly into Studio Canvas. Use 16:9 landscape unless the caller requests another format.",
       "name": "generate_image",
       "parameters": {
@@ -541,8 +566,8 @@
   "listed": [
     "Use inspect_screen to answer questions about a window, research_with_firecrawl for web research, save_memory to save a fact and recall_memory to find a saved fact.",
     "Use inspect_screen to answer questions about a window, research_with_firecrawl for web research, save_memory to save a fact, and recall_memory to find a saved fact.",
-    "Use generate_image for new images, control_studio for edits and control_app_ui for Hover panels.",
-    "Use generate_image for new images, control_studio for edits, and control_app_ui for Hover panels."
+    "Use generate_image for new images, control_studio for edits, control_app_ui for Hover panels and run_taught_flow to run a taught flow.",
+    "Use generate_image for new images, control_studio for edits, control_app_ui for Hover panels, and run_taught_flow to run a taught flow."
   ],
   "mcp": [
     {
@@ -934,6 +959,26 @@
         "additionalProperties": false,
         "properties": {},
         "required": [],
+        "type": "object"
+      },
+      "type": "function"
+    },
+    {
+      "description": "Run a flow the user taught by recording it. flow is the saved flow's exact name; inputs is a JSON object with the values the flow asks for. Steps that cannot be undone ask the user first.",
+      "name": "run_taught_flow",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "flow": {
+            "type": "string"
+          },
+          "inputs": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow"
+        ],
         "type": "object"
       },
       "type": "function"

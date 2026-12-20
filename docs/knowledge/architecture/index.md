@@ -5,3 +5,4 @@
 * [Execution Providers](providers.md) - Execution provider seam and per-provider modules under `src-rust/src/providers/`.
 * [Tool Catalogue and Sources](tool-catalogue-and-sources.md) - Static tool catalogue and runtime tool-source adapters for Orca CLI and stdio MCP servers.
 * [Memory Sources](memory-sources.md) - Memory seam combining the local SQLite store with read-only project knowledge (OKF), Obsidian notes, and Honcho.
+* [Taught Flows](taught-flows.md) - Record a demonstration, segment it into single-app activities, review, save and replay it through the guarded DesktopDriver seam.
