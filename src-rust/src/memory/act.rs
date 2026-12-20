@@ -515,6 +515,21 @@ impl Runtime {
         self.save_memory(said, ctx, default, None).await
     }
 
+    /// The console's save box: routed like a spoken or typed save. A save
+    /// that did not happen (a refusal, nothing to save) is an error whose
+    /// message the console shows.
+    pub(crate) async fn console_save(&self, said: &str) -> Result<Value> {
+        let saved = self
+            .save_memory(said, Context::default(), By::Rule("console save"), None)
+            .await?;
+        ensure!(
+            saved["saved"] == true,
+            "{}",
+            saved["message"].as_str().unwrap_or("Nothing was saved")
+        );
+        Ok(saved)
+    }
+
     /// Route words an entry point knows are a save, and carry it out.
     pub(crate) async fn save_memory(
         &self,
@@ -757,6 +772,24 @@ mod tests {
             "This device: I like tables over bullet lists\nHoncho: I like tables over bullet lists"
         );
         assert_eq!(reply["message"], "Nothing was deleted.");
+        assert_eq!(rt.store.recall("", &[]).unwrap().len(), 2);
+    }
+
+    /// The console's save goes through the router: a fact is kept on the
+    /// device, a preference names Honcho (off here, so it is kept with a
+    /// sentence), and a refused write is an error that saves nothing.
+    #[tokio::test]
+    async fn the_console_save_is_routed_like_voice_and_typed_saves() {
+        let (rt, _dir) = runtime();
+        let saved = rt.console_save("The gate code is blue").await.unwrap();
+        assert_eq!(saved["message"], "Saved.");
+        let saved = rt.console_save("Bana kısa cevap ver.").await.unwrap();
+        assert_eq!(saved["message"], "Honcho kapalı, bu cihaza kaydettim.");
+        let refused = rt
+            .console_save("Bu kararı proje lesson'ı olarak kaydet.")
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("salt okunur"), "{refused}");
         assert_eq!(rt.store.recall("", &[]).unwrap().len(), 2);
     }
 
