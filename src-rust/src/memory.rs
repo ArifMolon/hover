@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
+mod act;
 pub mod bound;
 pub mod honcho;
 mod local;
@@ -118,6 +119,11 @@ impl Sources {
         writable(self.outside[index].as_ref())?;
         self.write = Some(index);
         Ok(())
+    }
+
+    /// Whether the named source is on. The local store always is.
+    pub(crate) fn has(&self, name: &str) -> bool {
+        name == local::NAME || self.find(name).is_some()
     }
 
     fn find(&self, name: &str) -> Option<usize> {
@@ -233,7 +239,7 @@ pub(crate) fn cut(text: &str, chars: usize) -> String {
 
 /// Every source's best hit, then every source's second, and so on. Of two
 /// identical bodies the first stays.
-fn interleave(lists: Vec<Vec<Hit>>) -> Vec<Hit> {
+pub(crate) fn interleave(lists: Vec<Vec<Hit>>) -> Vec<Hit> {
     let mut seen = HashSet::new();
     let mut merged = Vec::new();
     let mut lists: Vec<_> = lists.into_iter().map(Vec::into_iter).collect();

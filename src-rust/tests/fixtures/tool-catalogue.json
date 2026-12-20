@@ -127,7 +127,7 @@
       "type": "function"
     },
     {
-      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source when the question clearly belongs to one; leave it out to search every source.",
+      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source as a hint when the question clearly belongs to one; words that name another source are routed there. Leave it out to search every source.",
       "name": "recall_memory",
       "parameters": {
         "properties": {
@@ -251,7 +251,7 @@
       "tool_type": "client"
     },
     {
-      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source when the question clearly belongs to one; leave it out to search every source.",
+      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source as a hint when the question clearly belongs to one; words that name another source are routed there. Leave it out to search every source.",
       "expects_response": true,
       "name": "recall_memory",
       "parameter_mode": "strict",
@@ -374,7 +374,7 @@
     },
     {
       "behavior": "BLOCKING",
-      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source when the question clearly belongs to one; leave it out to search every source.",
+      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source as a hint when the question clearly belongs to one; words that name another source are routed there. Leave it out to search every source.",
       "name": "recall_memory",
       "parameters": {
         "properties": {

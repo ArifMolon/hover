@@ -236,3 +236,156 @@ async fn rows_that_need_two_sources_name_both() {
         assert_eq!(name(route.then_save), row["then_save"].as_str(), "{text}");
     }
 }
+
+// --- The actor: a routed read on the runtime, through every entry point ---
+
+use anyhow::Result;
+use reflexdesk::{
+    engine::{Network, Runtime},
+    memory::{Access, Hit, MemorySource},
+    model::Origin,
+    platform::{DesktopDriver, Native},
+    settings::{Keys, Prefs},
+};
+use serde_json::json;
+use std::sync::Arc;
+
+type Events = Arc<Mutex<Vec<(String, Value)>>>;
+
+fn runtime_with(prefs: Prefs) -> (Runtime, Events, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let device: Arc<dyn DesktopDriver> = Arc::new(Native);
+    let events: Events = Default::default();
+    let sink = events.clone();
+    let rt = Runtime::new(
+        dir.path().to_owned(),
+        device,
+        Keys::default(),
+        prefs,
+        Arc::new(Network),
+        Arc::new(move |name: &str, value: Value| {
+            sink.lock().unwrap().push((name.to_owned(), value))
+        }),
+    )
+    .unwrap();
+    (rt, events, dir)
+}
+
+/// A read-only outside source with one fact that names it, and a call log.
+struct Source {
+    name: &'static str,
+    asked: Mutex<Vec<String>>,
+}
+#[async_trait]
+impl MemorySource for Source {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn access(&self) -> Access {
+        Access::ReadOnly
+    }
+    async fn recall(&self, query: &str) -> Result<Vec<Hit>> {
+        self.asked.lock().unwrap().push(query.to_owned());
+        Ok(vec![Hit {
+            id: json!("a"),
+            body: "Replies in Turkish, short.".into(),
+            at: "2026-12-01T00:00:00Z".into(),
+            score: 1.0,
+            read_only: false,
+        }])
+    }
+    async fn save(&self, _: &str) -> Result<Value> {
+        anyhow::bail!("read only")
+    }
+    async fn forget(&self, _: &Value) -> Result<bool> {
+        anyhow::bail!("read only")
+    }
+}
+
+/// The four sources, each a fake that records what it was asked.
+fn with_sources(rt: &mut Runtime) -> Vec<Arc<Source>> {
+    ["knowledge", "notes", "honcho"]
+        .into_iter()
+        .map(|name| {
+            let source = Arc::new(Source {
+                name,
+                asked: Default::default(),
+            });
+            rt.sources.add(source.clone()).unwrap();
+            source
+        })
+        .collect()
+}
+fn asked(sources: &[Arc<Source>]) -> Vec<&'static str> {
+    sources
+        .iter()
+        .filter(|s| !s.asked.lock().unwrap().is_empty())
+        .map(|s| s.name)
+        .collect()
+}
+fn events_named(events: &Events, name: &str) -> Vec<Value> {
+    events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(n, _)| n == name)
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_spoken_preference_question_reads_only_honcho_and_reports_the_route() {
+    let (mut rt, events, _dir) = runtime_with(Prefs::default());
+    let sources = with_sources(&mut rt);
+    // The voice model guessed "notes"; the words name a preference.
+    let args = json!({"query":"What language do I prefer for replies?","source":"notes"});
+    let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", args)
+        .await
+        .unwrap();
+    assert_eq!(asked(&sources), ["honcho"]);
+    assert_eq!(reply["matches"][0]["body"], "Replies in Turkish, short.");
+    let routes = events_named(&events, "memory_route");
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0]["owner"], "honcho");
+    assert_eq!(routes[0]["op"], "read");
+    assert_eq!(routes[0]["by"], "rule");
+}
+
+/// The speech model gets the answer, never where it came from.
+#[tokio::test]
+async fn a_spoken_read_never_names_its_source() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    with_sources(&mut rt);
+    for query in [
+        "What language do I prefer for replies?",
+        "Bu projedeki mimari kararlar neydi?",
+        "Obsidian'da toplantı notlarımı ara.",
+        "walls",
+    ] {
+        let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({"query":query}))
+            .await
+            .unwrap();
+        let mut keys: Vec<_> = reply.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["matches"], "{query}");
+        let spoken = reply.to_string().to_lowercase();
+        for name in ["honcho", "knowledge", "notes", "local", "owner", "route"] {
+            assert!(!spoken.contains(name), "{query}: {spoken}");
+        }
+    }
+}
+
+/// A question with no owner in its words keeps the voice model's source.
+#[tokio::test]
+async fn the_voice_source_still_answers_when_the_words_name_no_owner() {
+    let (mut rt, events, _dir) = runtime_with(Prefs::default());
+    let sources = with_sources(&mut rt);
+    let args = json!({"query":"walls","source":"knowledge"});
+    reflexdesk::tools::client_tool(&rt, "recall_memory", args)
+        .await
+        .unwrap();
+    assert_eq!(asked(&sources), ["knowledge"]);
+    let routes = events_named(&events, "memory_route");
+    assert_eq!(routes[0]["owner"], "knowledge");
+    assert_eq!(routes[0]["by"], "model");
+}

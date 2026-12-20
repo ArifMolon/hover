@@ -316,7 +316,7 @@ pub const CATALOGUE: &[Tool] = &[
         irreversible: false,
         voice: Some(Voice {
             reach: Reach::Voice,
-            description: "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source when the question clearly belongs to one; leave it out to search every source.",
+            description: "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source as a hint when the question clearly belongs to one; words that name another source are routed there. Leave it out to search every source.",
             params: &[
                 need("query", Kind::Request),
                 may("source", Kind::Choice(crate::memory::SOURCE_NAMES)),
@@ -880,6 +880,13 @@ async fn run_voice(
         },
     )
     .await?;
+    let mut result = result;
+    // Which memory source answered goes to the trace, never into speech.
+    if result["route"]["owner"].is_string() {
+        if let Some(route) = result.as_object_mut().and_then(|r| r.remove("route")) {
+            rt.event("memory_route", route);
+        }
+    }
     // A speech model needs a short answer and the outcome. Keep the full
     // listing URLs, source markdown and data tables in the two local views.
     Ok(spoken_result(
@@ -936,8 +943,16 @@ fn pause<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
 fn save<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
     Box::pin(rt.memory(true, r.input))
 }
+/// The words are routed; the model's `source` is a hint a rule overrides.
 fn recall<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
-    Box::pin(async move { rt.recall_memory(r.input, r.args["source"].as_str()).await })
+    use crate::memory::route::{Context, NoModel, Owner};
+    Box::pin(async move {
+        let ctx = Context {
+            hint: r.args["source"].as_str().and_then(Owner::parse),
+            ..Default::default()
+        };
+        rt.handle_memory(r.input, ctx, &NoModel).await
+    })
 }
 fn inspect<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
     Box::pin(rt.inspect_in_chat(r.input, r.chat))
