@@ -427,13 +427,20 @@ static FOLDER: LazyLock<Regex> = LazyLock::new(|| {
         r"\b(?:yeni bir|new|create (?:a )?|make (?:a )?)\s*(?:klasör|folder)"
     ))
 });
-static APPEND: LazyLock<Regex> =
-    LazyLock::new(|| re(r"\b(?:ekle\w*|append\w*|add (?:it |this |that )?to)\b|\bgünlük not"));
+/// A change to a note that exists: add to it, update or edit it. The
+/// change is named before any colon, so dictated text after one is not it.
+static APPEND: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"\b(?:ekle\w*|append\w*|add (?:it |this |that )?to)\b|\bgünlük not|",
+        r"\bnot\w*\b[^:]*\b(?:güncelle|düzenle|değiştir)\w*|",
+        r"\b(?:update|edit|change)\w* (?:the |my |this |that |your )?(?:[\w-]+ )?notes?\b"
+    ))
+});
 static WRITE: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"\b(?:kaydet|kaydeder misin|kaydetsene|kaydedin|kaydedelim|kaydetmeni\w*|remember|hatirla|note that|not al|record|save|store|",
         r"oluştur\w*|create|ekle\w*|append|make a note|take a note|aklinda tut\w*|keep in mind|",
-        r"write down|jot down|note down|not et\w*|write (?:a |an )?(?:new )?note|not(?:u|unu)? yaz\w*|",
+        r"write down|jot(?:s|ted|ting)?|note down|not et\w*|write (?:a |an )?(?:new )?note|not(?:u|unu)? yaz\w*|",
         r"add (?:a |an )?(?:new )?(?:[\w-]+ )?(?:entry|item|madde\w*)|",
         r"(?:add|put|write|log)\b[^.?!]*\b(?:to|in|into) (?:the |my |our |this )?(?:project |proje )?",
         r"(?:glossary|lessons?|knowledge|bundle|notes?|journal|vault|memory))\b"
@@ -479,7 +486,11 @@ static FILES: LazyLock<Regex> = LazyLock::new(|| {
 /// A request that starts by opening an app is desktop work, whatever it
 /// then asks ("Open Notes and …").
 static OPEN_APP: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"^(?:please |can you |could you )?(?:open|launch|start|switch to|go to)\b")
+    re(concat!(
+        r"^(?:please |can you |could you )?(?:open|launch|start|switch to|go to)\b|",
+        // "Obsidian'ı aç", "Safari'yi başlat": a named app, opened.
+        r"^(?:lütfen )?[\w.-]+'(?:i|u|ü|yi|yu|yü) (?:aç|başlat)\b"
+    ))
 });
 /// A memory source named outright: files in it are still memory.
 static MEMORY_PLACE: LazyLock<Regex> = LazyLock::new(|| {

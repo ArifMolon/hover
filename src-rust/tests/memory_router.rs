@@ -1879,3 +1879,49 @@ async fn a_model_cannot_move_words_away_from_the_source_they_name() {
         .unwrap();
     assert_eq!(route.op, Op::Refuse);
 }
+
+/// "Jot" writes a note however it is said, a Turkish "<App>'ı aç" opens an
+/// app, and "update the note" changes an existing note, which is refused
+/// whoever decides it.
+#[tokio::test]
+async fn jotting_opening_an_app_and_updating_a_note() {
+    let ctx = Context::default();
+    for said in [
+        "Can you jot this in Obsidian: buy milk.",
+        "Jot that into my vault: call the bank.",
+        "Could you jot it in Obsidian? Dentist on Friday.",
+    ] {
+        let Verdict::Memory(route, _) = rules(said, &ctx) else {
+            panic!("{said}: not routed by rule");
+        };
+        assert_eq!((route.owner, route.op), (Owner::Notes, Op::Write), "{said}");
+    }
+    for said in [
+        "Obsidian'ı aç ve yeni bir pencere göster.",
+        "Obsidian'ı başlat, sonra notlarımı göster.",
+        "Safari'yi aç ve Honcho sayfasına git.",
+    ] {
+        assert!(matches!(rules(said, &ctx), Verdict::NotMemory), "{said}");
+    }
+    // A model that reads it honestly as a notes write is refused too.
+    let (honest, _) = link("decision 2", |_| Answer::Memory(Owner::Notes, Op::Write));
+    let chain = Chain::new(vec![honest]);
+    for (said, line) in [
+        (
+            "Vault'taki toplantı notunu güncelle: karar ertelendi.",
+            "Var olan notları değiştirmem",
+        ),
+        (
+            "Update the meeting note in my vault: postponed.",
+            "I don't change existing notes",
+        ),
+    ] {
+        let (route, _) = decide(said, &ctx, &chain).await.expect(said);
+        assert_eq!(
+            (route.owner, route.op),
+            (Owner::Notes, Op::Refuse),
+            "{said}"
+        );
+        assert!(route.refusal.unwrap().starts_with(line), "{said}");
+    }
+}
