@@ -2234,3 +2234,39 @@ async fn row_60_with_no_named_project_saves_nothing_and_says_so() {
     assert!(honcho.saved.lock().unwrap().is_empty());
     assert!(local_facts(&rt).is_empty());
 }
+
+/// When the summary can be saved nowhere (Honcho down, and the local store
+/// cannot embed without a key), the read's answer is still returned and
+/// the reply says the summary was not saved.
+#[tokio::test]
+async fn row_60_keeps_the_answer_when_the_summary_cannot_be_saved() {
+    let prefs = Prefs {
+        embedding: true,
+        ..Prefs::default()
+    };
+    let (mut rt, events, _dir) = runtime_with(prefs);
+    project_a_decisions(&mut rt);
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, true);
+    for (said, message) in [
+        (ROW_60, "2 sonuç buldum, ama özeti kaydedemedim."),
+        (
+            "What does the project knowledge of project A say? Save it to Honcho too.",
+            "Found 2 matches, but I could not save the summary.",
+        ),
+    ] {
+        let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": said }))
+            .await
+            .unwrap();
+        assert_eq!(
+            reply["matches"].as_array().unwrap().len(),
+            2,
+            "{said}: {reply}"
+        );
+        assert_eq!(reply["message"], message, "{said}");
+        assert_ne!(reply["saved"], true, "{said}");
+    }
+    assert!(honcho.saved.lock().unwrap().is_empty());
+    let routes = events_named(&events, "memory_route");
+    assert_eq!(routes[0]["then_save"]["owner"], "honcho");
+    assert_eq!(routes[0]["then_save"]["saved"], false);
+}

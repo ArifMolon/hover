@@ -280,7 +280,19 @@ impl Runtime {
             payload: text,
             ..Route::new(target, Op::Write, said)
         };
-        let mut saved = self.write_memory(&save, by, said, None).await?;
+        // A summary saved nowhere still leaves the answer.
+        let Ok(mut saved) = self.write_memory(&save, by, said, None).await else {
+            shown["then_save"] = json!({"owner":target.name(),"saved":false});
+            let message = if tr {
+                format!("{} sonuç buldum, ama özeti kaydedemedim.", matches.len())
+            } else {
+                format!(
+                    "Found {} matches, but I could not save the summary.",
+                    matches.len()
+                )
+            };
+            return Ok(json!({"matches":matches,"message":message,"route":shown}));
+        };
         let found = if tr {
             format!("{} sonuç buldum.", matches.len())
         } else {
