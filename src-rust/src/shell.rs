@@ -1480,8 +1480,11 @@ impl Desktop {
                     .cloned();
                 let source = source.context("No such source in the tenant's settings")?;
                 let device = rt.device.clone();
-                source.sign_in(|url| device.open_url(url)).await?;
+                // Published either way: a sign-in that fails late may
+                // already have listed the tools again.
+                let signed = source.sign_in(|url| device.open_url(url)).await;
                 publish_remote(tenant, &self.remote, rt).await;
+                signed?;
                 return Ok(self.tenant_status());
             }
             "clear" => rt.store.clear_journal()?,

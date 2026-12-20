@@ -85,8 +85,10 @@ pub struct Sources {
     /// The first `local` sources were found on this computer; the rest
     /// come from the tenant's settings.
     local: usize,
-    /// (source, tool) for every tool a voice session sees, in order.
-    shown: Vec<(usize, usize)>,
+    /// (source, tool name) for every tool a voice session sees, in order.
+    /// Looked up by name each time: a remote source lists again after a
+    /// sign-in, so an index taken now could point at another tool later.
+    shown: Vec<(usize, String)>,
 }
 impl Sources {
     /// A tool whose name is not a plain identifier, or that a catalogue tool
@@ -106,11 +108,11 @@ impl Sources {
             .collect();
         let mut shown = vec![];
         for (s, source) in list.iter().enumerate() {
-            for (t, tool) in source.tools().iter().enumerate() {
+            for tool in source.tools() {
                 let name = tool.name.as_str();
                 if identifier(name) && !taken.contains(&name) {
                     taken.push(name);
-                    shown.push((s, t));
+                    shown.push((s, name.to_owned()));
                 }
             }
         }
@@ -138,24 +140,27 @@ impl Sources {
         .map(|s| Box::new(s) as Box<dyn Source>);
         Self::new(orca.into_iter().chain(mcp).collect())
     }
+    /// Each shown tool as its source lists it now; one it no longer lists
+    /// is left out.
+    fn current(&self) -> impl Iterator<Item = (&dyn Source, &SourceTool)> {
+        self.shown.iter().filter_map(|(s, name)| {
+            let source = self.list[*s].as_ref();
+            let tool = source.tools().iter().find(|t| t.name == *name)?;
+            Some((source, tool))
+        })
+    }
     /// The tools a native voice session sees.
     pub fn tools(&self) -> impl Iterator<Item = &SourceTool> {
-        self.shown.iter().map(|&(s, t)| &self.list[s].tools()[t])
+        self.current().map(|(_, tool)| tool)
     }
     /// The same tools as the interface shows them: under the source's
     /// name with a generic icon.
     pub fn display(&self) -> impl Iterator<Item = (&SourceTool, &str, &'static str)> {
-        self.shown.iter().map(|&(s, t)| {
-            let source = self.list[s].as_ref();
-            (&source.tools()[t], source.name(), "wrench")
-        })
+        self.current()
+            .map(|(source, tool)| (tool, source.name(), "wrench"))
     }
     fn find(&self, name: &str) -> Option<(&dyn Source, &SourceTool)> {
-        self.shown.iter().find_map(|&(s, t)| {
-            let source = self.list[s].as_ref();
-            let tool = &source.tools()[t];
-            (tool.name == name).then_some((source, tool))
-        })
+        self.current().find(|(_, tool)| tool.name == name)
     }
     pub fn has(&self, name: &str) -> bool {
         self.find(name).is_some()
@@ -517,6 +522,57 @@ mod tests {
         assert_eq!(names(&first), ["look", "panel_leads"]);
         let second = first.with_remote(remote(&["panel_lead"]));
         assert_eq!(names(&second), ["look", "panel_lead"]);
+    }
+
+    /// A source whose tool list can change after it is published, as a
+    /// remote one does when it lists again.
+    struct Relisting(Mutex<&'static [SourceTool]>, Mutex<Vec<String>>);
+    impl Source for Relisting {
+        fn name(&self) -> &str {
+            "panel"
+        }
+        fn tools(&self) -> &[SourceTool] {
+            *self.0.lock().unwrap()
+        }
+        fn ask(&self, tool: &str, _: &Value) -> Ask {
+            Ask {
+                label: tool.into(),
+                details: String::new(),
+            }
+        }
+        fn call<'a>(&'a self, tool: &'a str, _: Value) -> BoxFuture<'a, Result<Value>> {
+            self.1.lock().unwrap().push(tool.into());
+            Box::pin(async { Ok(json!({"text":"ok"})) })
+        }
+    }
+
+    #[test]
+    fn a_published_registry_follows_a_shorter_reordered_listing() {
+        let leak = |t: Vec<SourceTool>| -> &'static [SourceTool] { Box::leak(t.into()) };
+        let first = leak(vec![
+            tool("panel_read", false),
+            tool("panel_other", false),
+            tool("panel_write", true),
+        ]);
+        let source = Arc::new(Relisting(Mutex::new(first), Mutex::default()));
+        let s = Sources::none().with_remote(vec![source.clone() as Arc<dyn Source>]);
+        assert_eq!(names(&s), ["panel_read", "panel_other", "panel_write"]);
+        // Listed again: shorter, and the write tool now comes first.
+        *source.0.lock().unwrap() =
+            leak(vec![tool("panel_write", true), tool("panel_read", false)]);
+        assert_eq!(names(&s), ["panel_read", "panel_write"]);
+        assert_eq!(s.display().count(), 2);
+        assert!(!s.has("panel_other"));
+        let args = json!({"text":"hi"});
+        let approver = yes();
+        block(s.call("panel_read", args.clone(), &Redactor::default(), &approver)).unwrap();
+        assert!(
+            approver.1.lock().unwrap().is_empty(),
+            "the read asks no card"
+        );
+        block(s.call("panel_write", args, &Redactor::default(), &approver)).unwrap();
+        assert_eq!(approver.1.lock().unwrap().len(), 1, "the write asks");
+        assert_eq!(*source.1.lock().unwrap(), ["panel_read", "panel_write"]);
     }
 
     #[test]

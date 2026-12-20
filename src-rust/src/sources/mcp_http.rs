@@ -237,10 +237,12 @@ impl HttpMcp {
             next: AtomicU64::new(0),
         }
     }
-    /// Accept plain http sign-in addresses on 127.0.0.1. For tests against
-    /// a local fake; the app never sets it.
+    /// Tests only: accept plain http sign-in addresses on 127.0.0.1, as a
+    /// local fake serves them. It has no effect in a release build, so no
+    /// caller can open plain http to the sign-in there.
+    #[doc(hidden)]
     pub fn allow_loopback_http(mut self) -> Self {
-        self.loopback_http = true;
+        self.loopback_http = cfg!(debug_assertions);
         self
     }
     /// https anywhere; plain http only to this computer, and only in tests.
@@ -790,6 +792,8 @@ async fn answer(mut response: reqwest::Response, id: u64) -> Read {
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("text/event-stream"));
     let mut body: Vec<u8> = Vec::new();
+    // How far `body` has been searched for an event's end.
+    let mut scanned: usize = 0;
     loop {
         let chunk = match response.chunk().await {
             Ok(Some(chunk)) => chunk,
@@ -805,12 +809,19 @@ async fn answer(mut response: reqwest::Response, id: u64) -> Read {
         }
         // Lines may end in CR LF; a CR is never inside JSON text.
         body.extend(chunk.iter().filter(|b| **b != b'\r'));
-        while let Some(end) = body.windows(2).position(|w| w == b"\n\n") {
+        // Back one byte: an event's end may straddle two chunks.
+        while let Some(end) = body[scanned.saturating_sub(1)..]
+            .windows(2)
+            .position(|w| w == b"\n\n")
+        {
+            let end = scanned.saturating_sub(1) + end;
             let event: Vec<u8> = body.drain(..end + 2).collect();
+            scanned = 0;
             if let Some(reply) = event_reply(&event, id) {
                 return Read::Reply(reply);
             }
         }
+        scanned = body.len();
         if body.len() > EVENT_CAP {
             return Read::TooLarge;
         }
@@ -1070,6 +1081,27 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn an_event_split_across_chunks_is_read() {
+        let first = format!(
+            "data: {}\n",
+            json!({"jsonrpc":"2.0","method":"notifications/message"})
+        );
+        let second = format!("\ndata: {}\r\n", json!({"jsonrpc":"2.0","id":7,"result":1}));
+        let chunks: Vec<Result<String, std::io::Error>> =
+            vec![Ok(first), Ok(second), Ok("\r\n".into())];
+        let response = axum::http::Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(reqwest::Body::wrap_stream(futures_util::stream::iter(
+                chunks,
+            )))
+            .unwrap();
+        match answer(response.into(), 7).await {
+            Read::Reply(Ok(v)) => assert_eq!(v, 1),
+            _ => panic!("no answer"),
+        }
+    }
+
     #[test]
     fn a_resource_holds_its_path_segment_by_segment() {
         let url = |s: &str| Url::parse(s).unwrap();
@@ -1100,7 +1132,7 @@ mod tests {
         };
         let local = Url::parse("http://127.0.0.1:9/token").unwrap();
         assert!(!source(false).safe(&local));
-        assert!(source(true).safe(&local));
+        assert_eq!(source(true).safe(&local), cfg!(debug_assertions));
         assert!(!source(true).safe(&Url::parse("http://evil.example/token").unwrap()));
         assert!(source(false).safe(&Url::parse("https://id.example.org/token").unwrap()));
     }
