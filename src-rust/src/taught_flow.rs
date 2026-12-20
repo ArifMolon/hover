@@ -17,7 +17,7 @@ pub const MAX_STEPS_PER_ACTIVITY: usize = 64;
 pub const MAX_FLOW_JSON_BYTES: usize = 128_000;
 
 /// Cut a string safely on a char boundary.
-fn clip_chars(text: &str, max_chars: usize) -> String {
+pub(crate) fn clip_chars(text: &str, max_chars: usize) -> String {
     let mut out = String::new();
     for ch in text.chars().take(max_chars) {
         out.push(ch);
@@ -581,17 +581,43 @@ pub fn resolve_invocation_args(
     Ok(out)
 }
 
-/// Substitute `{{name}}` placeholders in a string template from flat argument values.
-pub fn render_template(template: &str, args: &Map<String, Value>) -> String {
-    let mut out = template.to_owned();
-    for (k, v) in args {
-        let placeholder = format!("{{{{{k}}}}}");
-        let replacement = match v {
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
-        };
-        out = out.replace(&placeholder, &replacement);
+/// The names of the `{{name}}` placeholders in a template, in order.
+pub fn placeholders(template: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = template;
+    while let Some(open) = rest.find("{{") {
+        let after = &rest[open + 2..];
+        let Some(close) = after.find("}}") else { break };
+        out.push(&after[..close]);
+        rest = &after[close + 2..];
     }
+    out
+}
+
+/// Substitute `{{name}}` placeholders in a string template from flat argument
+/// values. One pass: a value that itself holds `{{other}}` is never expanded.
+pub fn render_template(template: &str, args: &Map<String, Value>) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find("{{") {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 2..];
+        match after.find("}}") {
+            Some(close) => {
+                match args.get(&after[..close]) {
+                    Some(Value::String(s)) => out.push_str(s),
+                    Some(other) => out.push_str(&other.to_string()),
+                    None => out.push_str(&rest[open..open + 2 + close + 2]),
+                }
+                rest = &after[close + 2..];
+            }
+            None => {
+                out.push_str(&rest[open..]);
+                return out;
+            }
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -644,6 +670,85 @@ pub fn validate_taught_flow(flow: &TaughtFlow) -> Result<()> {
         encoded.len() <= MAX_FLOW_JSON_BYTES,
         "Taught flow exceeds {MAX_FLOW_JSON_BYTES} bytes"
     );
+    Ok(())
+}
+
+/// Check at save time that a flow's wiring holds, so a bad edit or a model
+/// error fails on the review card and not halfway through a run. `activities`
+/// must hold every activity the flow's steps use.
+pub fn validate_wiring(flow: &TaughtFlow, activities: &[Activity]) -> Result<()> {
+    validate_taught_flow(flow)?;
+    for activity in activities {
+        validate_activity(activity)?;
+        let declared = |name: &str| activity.inputs.iter().any(|f| f.name == name);
+        let mut templates: Vec<&str> = Vec::new();
+        for step in &activity.steps {
+            if let StepAction::TypeText { value } = &step.action {
+                templates.push(value);
+            }
+        }
+        if let Some(binding) = &activity.tool_binding {
+            templates.extend(binding.arg_map.values().map(String::as_str));
+        }
+        for name in templates.into_iter().flat_map(placeholders) {
+            ensure!(
+                declared(name),
+                "Activity '{}' uses {{{{{name}}}}} but does not declare it as an input",
+                activity.name
+            );
+        }
+    }
+    let find = |id: &str| activities.iter().find(|a| a.id == id);
+    for (idx, invocation) in flow.steps.iter().enumerate() {
+        let activity = find(&invocation.activity_id).ok_or_else(|| {
+            anyhow::anyhow!(
+                "Step {} uses missing activity '{}'",
+                idx + 1,
+                invocation.activity_id
+            )
+        })?;
+        for (arg, source) in &invocation.args {
+            ensure!(
+                activity.inputs.iter().any(|f| &f.name == arg),
+                "Step {} passes '{arg}', which '{}' does not declare",
+                idx + 1,
+                activity.name
+            );
+            match source {
+                InputSource::FlowInput { name } => ensure!(
+                    flow.inputs.iter().any(|f| &f.name == name),
+                    "Step {} reads flow input '{name}', which the flow does not declare",
+                    idx + 1
+                ),
+                InputSource::ActivityOutput { activity_id, name } => {
+                    let earlier = flow.steps[..idx]
+                        .iter()
+                        .any(|s| &s.activity_id == activity_id);
+                    ensure!(
+                        earlier,
+                        "Step {} reads an output of '{activity_id}', which does not run earlier",
+                        idx + 1
+                    );
+                    ensure!(
+                        find(activity_id)
+                            .is_some_and(|a| a.outputs.iter().any(|f| &f.name == name)),
+                        "Step {} reads output '{name}', which '{activity_id}' does not declare",
+                        idx + 1
+                    );
+                }
+                InputSource::Literal { .. } => {}
+            }
+        }
+        for field in activity.inputs.iter().filter(|f| f.required) {
+            ensure!(
+                invocation.args.contains_key(&field.name),
+                "Step {} does not give '{}' the required input '{}'",
+                idx + 1,
+                activity.name,
+                field.name
+            );
+        }
+    }
     Ok(())
 }
 
@@ -854,5 +959,141 @@ mod tests {
             version: 1,
         };
         assert!(validate_activity(&bad).is_err());
+    }
+
+    fn field(name: &str, required: bool) -> FieldSpec {
+        FieldSpec {
+            name: name.into(),
+            kind: FieldType::String,
+            required,
+            description: String::new(),
+        }
+    }
+    fn wiring_pair() -> (TaughtFlow, Vec<Activity>) {
+        let read = Activity {
+            id: "read".into(),
+            name: "Read".into(),
+            app: "Mail".into(),
+            purpose: "p".into(),
+            kind: ActivityKind::Decision,
+            status: ActivityStatus::Active,
+            inputs: vec![],
+            outputs: vec![field("task", true)],
+            steps: vec![],
+            tool_binding: None,
+            example_note: String::new(),
+            stale_reason: None,
+            version: 1,
+        };
+        let mut type_it = read.clone();
+        type_it.id = "type".into();
+        type_it.kind = ActivityKind::Mechanical;
+        type_it.inputs = vec![field("task", true)];
+        type_it.outputs = vec![];
+        type_it.steps = vec![RecordedStep {
+            target: StepTarget {
+                role: "AXTextField".into(),
+                title: "Task".into(),
+                ..Default::default()
+            },
+            action: StepAction::TypeText {
+                value: "{{task}}".into(),
+            },
+            irreversible: false,
+            note: String::new(),
+        }];
+        let flow = TaughtFlow {
+            id: "f".into(),
+            name: "F".into(),
+            description: String::new(),
+            inputs: vec![field("who", true)],
+            steps: vec![
+                ActivityInvocation {
+                    activity_id: "read".into(),
+                    args: BTreeMap::new(),
+                },
+                ActivityInvocation {
+                    activity_id: "type".into(),
+                    args: BTreeMap::from([(
+                        "task".into(),
+                        InputSource::ActivityOutput {
+                            activity_id: "read".into(),
+                            name: "task".into(),
+                        },
+                    )]),
+                },
+            ],
+            source_session_id: None,
+            version: 1,
+            updated_at: "x".into(),
+        };
+        (flow, vec![read, type_it])
+    }
+
+    #[test]
+    fn render_template_is_single_pass() {
+        let args = json!({"a": "{{b}}", "b": "secret"})
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            render_template("{{a}} {{b}} {{c}} {{", &args),
+            "{{b}} secret {{c}} {{"
+        );
+    }
+
+    #[test]
+    fn wiring_accepts_a_sound_flow_and_names_each_break() {
+        let (flow, acts) = wiring_pair();
+        validate_wiring(&flow, &acts).unwrap();
+
+        let mut bad = flow.clone();
+        bad.steps[1].args.insert(
+            "ghost".into(),
+            InputSource::FlowInput { name: "who".into() },
+        );
+        assert!(validate_wiring(&bad, &acts).is_err(), "undeclared arg");
+
+        let mut bad = flow.clone();
+        bad.steps[1].args.insert(
+            "task".into(),
+            InputSource::ActivityOutput {
+                activity_id: "read".into(),
+                name: "nope".into(),
+            },
+        );
+        assert!(validate_wiring(&bad, &acts).is_err(), "undeclared output");
+
+        let mut bad = flow.clone();
+        bad.steps.swap(0, 1);
+        assert!(
+            validate_wiring(&bad, &acts).is_err(),
+            "output from a later step"
+        );
+
+        let mut bad = flow.clone();
+        bad.steps[1].args.clear();
+        assert!(
+            validate_wiring(&bad, &acts).is_err(),
+            "required input unwired"
+        );
+
+        let mut bad = flow.clone();
+        bad.steps[1]
+            .args
+            .insert("task".into(), InputSource::FlowInput { name: "zzz".into() });
+        assert!(
+            validate_wiring(&bad, &acts).is_err(),
+            "undeclared flow input"
+        );
+
+        let mut acts2 = acts.clone();
+        acts2[1].steps[0].action = StepAction::TypeText {
+            value: "{{other}}".into(),
+        };
+        assert!(
+            validate_wiring(&flow, &acts2).is_err(),
+            "undeclared placeholder"
+        );
     }
 }
