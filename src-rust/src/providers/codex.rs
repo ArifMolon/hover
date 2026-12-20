@@ -1,8 +1,8 @@
 //! Codex through its command line tool and the user's own sign-in.
-use super::execution::{named, Call, Provider};
+use super::execution::{named, Call, Menu, Provider};
 use crate::{
     accounts::Account,
-    settings::{Keys, Prefs},
+    settings::{Keys, Prefs, Vessel},
 };
 use anyhow::Result;
 use futures_util::future::BoxFuture;
@@ -25,6 +25,13 @@ pub(super) fn forget_models() {
 
 pub(super) struct Codex;
 impl Provider for Codex {
+    fn menu(&self, _: Vessel) -> Menu {
+        Menu {
+            label: "Codex · ChatGPT",
+            short: "Codex",
+            description: "Uses your ChatGPT subscription through Codex CLI.",
+        }
+    }
     fn name(&self) -> &'static str {
         "Codex CLI"
     }

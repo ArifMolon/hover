@@ -170,9 +170,23 @@ pub struct Mcp {
     pub summary: fn(Value) -> Result<Value>,
 }
 
+/// What the interface shows for a tool: a short name and an icon from its
+/// sprite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Display {
+    pub label: &'static str,
+    pub icon: &'static str,
+}
+const fn shows(label: &'static str, icon: &'static str) -> Display {
+    Display { label, icon }
+}
+/// A tool the interface has no name of its own for.
+const UNNAMED: Display = shows("Tool", "wrench");
+
 #[derive(Clone, Copy)]
 pub struct Tool {
     pub name: &'static str,
+    pub display: Display,
     /// Its action cannot be undone. Not read yet: approval still comes from
     /// the desktop review.
     pub irreversible: bool,
@@ -187,6 +201,7 @@ const SIZES: &[&str] = &["1K", "4K"];
 pub const CATALOGUE: &[Tool] = &[
     Tool {
         name: "status",
+        display: UNNAMED,
         irreversible: false,
         voice: None,
         mcp: Some(Mcp {
@@ -201,6 +216,7 @@ pub const CATALOGUE: &[Tool] = &[
     },
     Tool {
         name: "stop",
+        display: UNNAMED,
         irreversible: false,
         voice: None,
         mcp: Some(Mcp {
@@ -215,6 +231,7 @@ pub const CATALOGUE: &[Tool] = &[
     },
     Tool {
         name: "run_desktop_task",
+        display: shows("Desktop task", "cursor-click"),
         irreversible: true,
         voice: Some(Voice {
             reach: Reach::Voice,
@@ -241,6 +258,7 @@ pub const CATALOGUE: &[Tool] = &[
     },
     Tool {
         name: "research_with_firecrawl",
+        display: shows("Research", "globe"),
         irreversible: false,
         voice: Some(Voice {
             reach: Reach::Voice,
@@ -275,6 +293,7 @@ pub const CATALOGUE: &[Tool] = &[
     },
     Tool {
         name: "inspect_screen",
+        display: shows("Read screen", "monitor"),
         irreversible: false,
         voice: Some(Voice {
             reach: Reach::Voice,
@@ -292,6 +311,7 @@ pub const CATALOGUE: &[Tool] = &[
     },
     Tool {
         name: "recall_memory",
+        display: shows("Search Memory", "stack"),
         irreversible: false,
         voice: Some(Voice {
             reach: Reach::Voice,
@@ -311,6 +331,7 @@ pub const CATALOGUE: &[Tool] = &[
     },
     Tool {
         name: "save_memory",
+        display: shows("Save to Memory", "stack"),
         irreversible: false,
         voice: Some(Voice {
             reach: Reach::Voice,
@@ -329,6 +350,7 @@ pub const CATALOGUE: &[Tool] = &[
     },
     Tool {
         name: "pause_or_stop_agent",
+        display: UNNAMED,
         irreversible: false,
         voice: Some(Voice {
             reach: Reach::Voice,
@@ -343,6 +365,7 @@ pub const CATALOGUE: &[Tool] = &[
     },
     Tool {
         name: "generate_image",
+        display: shows("Generate image", "image-square"),
         irreversible: false,
         voice: Some(Voice {
             reach: Reach::Native,
@@ -361,6 +384,7 @@ pub const CATALOGUE: &[Tool] = &[
     },
     Tool {
         name: "control_app_ui",
+        display: shows("Open panel", "squares-four"),
         irreversible: false,
         voice: Some(Voice {
             reach: Reach::Native,
@@ -378,6 +402,7 @@ pub const CATALOGUE: &[Tool] = &[
     },
     Tool {
         name: "control_studio",
+        display: shows("Studio change", "sliders-horizontal"),
         irreversible: false,
         voice: Some(Voice {
             reach: Reach::Native,
@@ -638,6 +663,26 @@ pub fn mcp(catalogue: &[Tool], access: Access) -> Vec<Value> {
                 "inputSchema":json_schema(m.params, false),"annotations":hints})
         })
         .collect()
+}
+
+/// The interface's tool list: the catalogue, then the sources' tools. A
+/// tool only MCP clients call has no reach.
+pub fn interface(catalogue: &[Tool], sources: &Sources) -> Vec<Value> {
+    let entry = |name: &str, label: &str, icon: &str, reach: Option<Reach>| {
+        let reach = reach.map(|r| match r {
+            Reach::Voice => "voice",
+            Reach::Native => "native",
+        });
+        json!({"name":name,"label":label,"icon":icon,"reach":reach})
+    };
+    let own = catalogue.iter().map(|tool| {
+        let Display { label, icon } = tool.display;
+        entry(tool.name, label, icon, tool.voice.map(|v| v.reach))
+    });
+    let outside = sources
+        .display()
+        .map(|(tool, label, icon)| entry(&tool.name, label, icon, Some(Reach::Native)));
+    own.chain(outside).collect()
 }
 
 fn sentence(mut items: Vec<(u8, String)>, oxford: bool) -> String {
@@ -1095,6 +1140,7 @@ mod tests {
     fn record(name: &'static str, reach: Reach, gate: Gate) -> Tool {
         Tool {
             name,
+            display: UNNAMED,
             irreversible: false,
             voice: Some(Voice {
                 reach,
@@ -1164,6 +1210,7 @@ mod tests {
                 listed(CATALOGUE, Reach::Native, true),
             ],
             "realtime_listed": realtime_listed(CATALOGUE),
+            "catalogue": {"tools": interface(CATALOGUE, &Sources::none())},
         });
         let text = serde_json::to_string_pretty(&rendered).unwrap() + "\n";
         if std::env::var_os("UPDATE_GOLDEN").is_some() {
@@ -1385,6 +1432,16 @@ mod tests {
                     "session":{"type":"string"},
                     "state":{"type":"string","enum":["done","working"]},
                     "limit":{"type":"integer"}}}})
+        );
+    }
+
+    #[test]
+    fn the_interface_lists_source_tools_under_their_source_name() {
+        let tools = interface(CATALOGUE, &peek());
+        assert_eq!(tools.len(), CATALOGUE.len() + 1);
+        assert_eq!(
+            tools.last().unwrap(),
+            &json!({"name":"orca_peek","label":"Peek","icon":"wrench","reach":"native"})
         );
     }
 

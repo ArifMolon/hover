@@ -1,12 +1,19 @@
 //! Anthropic's Messages API. Base URL and wire format live in `endpoint::Target`.
-use super::execution::{endpoint_generate, endpoint_models, Call, Provider};
-use crate::settings::{Keys, Prefs};
+use super::execution::{endpoint_generate, endpoint_models, Call, Menu, Provider};
+use crate::settings::{Keys, Prefs, Vessel};
 use anyhow::Result;
 use futures_util::future::BoxFuture;
 use reqwest::Client;
 
 pub(super) struct Anthropic;
 impl Provider for Anthropic {
+    fn menu(&self, _: Vessel) -> Menu {
+        Menu {
+            label: "Anthropic API",
+            short: "Anthropic API",
+            description: "Uses the Messages API with your Anthropic key.",
+        }
+    }
     fn name(&self) -> &'static str {
         "Anthropic API"
     }

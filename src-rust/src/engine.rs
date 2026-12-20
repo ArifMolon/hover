@@ -1425,7 +1425,12 @@ impl Runtime {
         let needs = providers::execution::of(p.vessel)
             .needs(&p, &k)
             .unwrap_or("");
-        json!({"prefs":p,"executor":p.executor(),"settings_id":signature(&p),"keys":k.status(),"sources":k.sources(),"router_key":k.present("openrouter"),"mode":*self.mode.lock().unwrap(),"state":self.lock.state(),
+        // The tool and provider facts the interface shows.
+        let catalogue = json!({
+            "tools": crate::tools::interface(crate::tools::CATALOGUE, crate::sources::installed()),
+            "providers": providers::execution::published(),
+        });
+        json!({"catalogue":catalogue,"prefs":p,"executor":p.executor(),"settings_id":signature(&p),"keys":k.status(),"sources":k.sources(),"router_key":k.present("openrouter"),"mode":*self.mode.lock().unwrap(),"state":self.lock.state(),
                "permissions":self.device.permissions(),"cost":self.store.today().unwrap_or_default(),"claude_token":k.present("claude"),"needs":needs})
     }
     pub async fn interruptible<T>(
