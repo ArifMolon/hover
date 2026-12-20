@@ -266,6 +266,13 @@ pub fn understand(intent: &str, confidence: f64, plan: bool, said: &str) -> Unde
     out
 }
 
+/// Mode C needs patient text and `send_list` on.
+fn list_allowed(p: &crate::tenant::Permissions) -> Result<()> {
+    ensure!(p.patient_text, crate::tenant::NO_PATIENT_TEXT);
+    ensure!(p.whatsapp.send_list, crate::grant::NO_LIST);
+    Ok(())
+}
+
 fn review_expiry() -> i64 {
     (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
         + REVIEW_TTL as i64 * 1000
@@ -293,6 +300,9 @@ enum DirectTool<'a> {
         nonce: Uuid,
         display: u32,
     },
+    SendList {
+        items: &'a [crate::grant::Item],
+    },
 }
 struct Run<'a> {
     id: String,
@@ -310,6 +320,8 @@ struct Run<'a> {
     workflow_steps: Vec<WorkflowStep>,
     workflow_uncertain: bool,
     workflow_parent: Option<String>,
+    /// The approved follow-up list (mode C); it dies with the run.
+    grant: Option<crate::grant::ListGrant>,
     /// This run's Kommo changes not kept yet (see `kommo`).
     kommo: crate::kommo::Ledger,
 }
@@ -1337,6 +1349,12 @@ pub struct Runtime {
     pub results: Mutex<crate::research::Results>,
     /// A tenant build's settings in use, set by the shell; `None` in a plain build.
     tenant: RwLock<Option<Arc<crate::tenant::TenantSettings>>>,
+    /// The random gap between two sends of a follow-up list (mode C).
+    pub send_gap: Mutex<std::ops::RangeInclusive<Duration>>,
+    /// This runtime, once `shared`: a list run outlives the call that starts it.
+    me: std::sync::OnceLock<std::sync::Weak<Runtime>>,
+    /// A follow-up list run is under way.
+    listing: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Runtime {
     pub fn new(
@@ -1380,7 +1398,17 @@ impl Runtime {
             tenant: RwLock::new(
                 crate::brand::TENANT.map(|t| Arc::new(crate::tenant::TenantSettings::safe(t))),
             ),
+            send_gap: Mutex::new(crate::grant::HUMAN_GAP),
+            me: Default::default(),
+            listing: Default::default(),
         })
+    }
+    /// Share this runtime, so it can start a run that outlives its caller
+    /// (a voice call's follow-up list).
+    pub fn shared(self) -> Arc<Self> {
+        let rt = Arc::new(self);
+        let _ = rt.me.set(Arc::downgrade(&rt));
+        rt
     }
     /// Ask the tenant's admin and use its answer (or the settings kept).
     pub async fn refresh_tenant(&self, tenant: &crate::tenant::Tenant) {
@@ -1812,6 +1840,63 @@ impl Runtime {
         self.display_for_window(window.window.into(), window.pid)
             .await
     }
+    /// Mode C: a follow-up list (chat name, message), never from a
+    /// connected client. One card approves it, then each item is sent in its
+    /// own chat (see `grant`).
+    pub async fn send_list(
+        &self,
+        id: String,
+        items: Vec<crate::grant::Item>,
+        origin: Origin,
+    ) -> Result<Value> {
+        self.run_inner(
+            id,
+            "Send the WhatsApp follow-up list".into(),
+            origin,
+            Some(DirectTool::SendList { items: &items }),
+            false,
+            None,
+        )
+        .await
+    }
+    /// A voice call's follow-up list: its own run, so the call's deadline
+    /// never cuts it, with the usual ticket, Stop and events. Back once the
+    /// list's card is shown (the call approves nothing) or the list refused.
+    /// One list at a time.
+    pub async fn start_list(&self, items: Vec<crate::grant::Item>) -> Result<Value> {
+        use crate::grant;
+        use std::sync::atomic::Ordering::SeqCst;
+        let rt = self
+            .me
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .context(grant::NOT_WIRED)?;
+        ensure!(!self.listing.swap(true, SeqCst), grant::LIST_BUSY);
+        struct Listing(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Listing {
+            fn drop(&mut self) {
+                self.0.store(false, SeqCst);
+            }
+        }
+        let held = Listing(self.listing.clone());
+        let id = Uuid::new_v4().to_string();
+        let mut job = tokio::spawn({
+            let id = id.clone();
+            async move {
+                let _held = held;
+                rt.send_list(id, items, Origin::Voice).await
+            }
+        });
+        loop {
+            if self.card().is_some_and(|card| card.req_id == id) {
+                return Ok(json!({"message":grant::LIST_SHOWN}));
+            }
+            if job.is_finished() {
+                return (&mut job).await?;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
     pub async fn run(&self, id: String, goal: String, origin: Origin) -> Result<Value> {
         self.run_inner(id, goal, origin, None, false, None).await
     }
@@ -2124,6 +2209,7 @@ impl Runtime {
             workflow_steps: Vec::new(),
             workflow_uncertain: false,
             workflow_parent: None,
+            grant: None,
             kommo: Default::default(),
         };
         let ctx = Session {
@@ -2231,6 +2317,8 @@ impl Runtime {
                 }else if let Some(DirectTool::Research{mode})=direct{
                     self.lock.hands_off(ticket);
                     job.web_search(&ctx,goal,mode).await
+                }else if let Some(DirectTool::SendList{items})=direct{
+                    job.send_list(&ctx,items).await
                 }else if let Some(DirectTool::Image{ratio,size})=direct {
                     self.lock.hands_off(ticket);
                     p.require_network()?;
@@ -2732,7 +2820,7 @@ impl Run<'_> {
     /// any input. A send on a browser page whose address cannot be read
     /// refuses.
     async fn whatsapp_card(
-        &self,
+        &mut self,
         window: &WindowInfo,
         f: &Frame,
         action: &mut Action,
@@ -2769,17 +2857,181 @@ impl Run<'_> {
                     Some(false) => return Ok(None),
                     None => whatsapp::gate_unknown(f, action),
                     Some(true) => {
-                        let fields = if whatsapp::sends(f, action) {
+                        let sends = whatsapp::sends(f, action);
+                        let fields = if sends {
                             self.field_values(window).await?
                         } else {
                             Vec::new()
                         };
+                        if sends && self.grant.is_some() {
+                            return self.list_send(
+                                &tenant.permissions,
+                                f,
+                                &fields,
+                                action,
+                                verdict,
+                            );
+                        }
                         whatsapp::gate(&tenant.permissions, f, &fields, action)
                     }
                 }
             }
         };
         Self::whatsapp_verdict(gate, verdict)
+    }
+    /// A list item's input was dispatched: the held item is sent.
+    pub(super) fn list_dispatched(&mut self) {
+        if let Some(grant) = self.grant.as_mut() {
+            grant.dispatched();
+        }
+    }
+    /// Mode C at the review seam: a send passes without a card only as the
+    /// current list item, in its chat and with its exact text, and is counted
+    /// before any input. Anything else skips the item; nothing is sent.
+    fn list_send(
+        &mut self,
+        p: &crate::tenant::Permissions,
+        f: &Frame,
+        fields: &[String],
+        action: &mut Action,
+        verdict: &mut Verdict,
+    ) -> Result<Option<(String, String)>> {
+        use crate::{grant, whatsapp};
+        list_allowed(p)?;
+        // The list's card approved these sends: mode B's rules, no card.
+        let mut sending = p.clone();
+        sending.whatsapp.send_each = true;
+        let card = match whatsapp::gate(&sending, f, fields, action) {
+            whatsapp::Gate::Refuse(why) => bail!(why),
+            whatsapp::Gate::Card { label, details } => (label, details),
+            whatsapp::Gate::Pass => bail!(grant::SKIPPED),
+        };
+        let (chat, text) = whatsapp::outgoing(f, fields, action).map_err(anyhow::Error::msg)?;
+        ensure!(!f.source.contains("(partial)"), grant::SKIPPED);
+        let grant = self.grant.as_mut().context(grant::SKIPPED)?;
+        let i = grant.covers(&chat, &text).context(grant::SKIPPED)?;
+        let counter = grant::Counter::in_dir(&self.engine.dir);
+        ensure!(counter.today()? < p.whatsapp.daily_cap, grant::CAP_REACHED);
+        counter.add()?;
+        grant.hold(i);
+        // The list approved a plain send only. Any other concern of the
+        // guard (an external effect, money or access words, a sensitive
+        // app) keeps this item's own card.
+        let plain = match &*verdict {
+            Verdict::Allow => true,
+            Verdict::Confirm(why) => {
+                matches!(
+                    why.as_str(),
+                    "Enter may submit a form" | "Insert text in another application"
+                )
+            }
+            _ => false,
+        };
+        if !plain {
+            return Ok(Some(card));
+        }
+        *verdict = Verdict::Allow;
+        Ok(None)
+    }
+    /// Mode C: one card for the whole list, then each item in its own chat
+    /// through the planner, a random human gap between items. An item whose
+    /// send is not covered is skipped; a stop ends the run and the rest.
+    async fn send_list(&mut self, c: &Session<'_>, items: &[crate::grant::Item]) -> Result<Value> {
+        use crate::grant;
+        ensure!(self.origin != Origin::Mcp, grant::NO_MCP);
+        let engine = self.engine;
+        let permissions = || -> Result<crate::tenant::Permissions> {
+            let p = engine.tenant().context(grant::NO_LIST)?.permissions.clone();
+            list_allowed(&p)?;
+            Ok(p)
+        };
+        let p = permissions()?;
+        ensure!(
+            self.mode.drives_desktop(),
+            "Switch to a mode that drives the desktop to send a follow-up list"
+        );
+        ensure!(
+            c.p.screen,
+            "Enable screen access (Read the active window) to control desktop apps"
+        );
+        let counter = grant::Counter::in_dir(&engine.dir);
+        let list = grant::approve_list(items.to_vec(), p.whatsapp.daily_cap, counter.today()?)
+            .map_err(anyhow::Error::msg)?;
+        let mut card = Review {
+            nonce: Uuid::new_v4().to_string(),
+            req_id: self.id.clone(),
+            label: String::new(),
+            context: String::new(),
+            reason: "One approval for this list of WhatsApp follow-ups".into(),
+            details: String::new(),
+            probability: 1.0,
+            rect: Rect::default(),
+            expires: review_expiry(),
+        };
+        crate::whatsapp::dress(&mut card, list.card(), &c.k.redactor)
+            .map_err(anyhow::Error::msg)?;
+        engine.device.require_control()?;
+        engine.event("desktop", json!({"req_id":self.id,"mode":self.mode}));
+        let label = card.label.clone();
+        self.log("review", &label, &card.reason, None, None, None)?;
+        self.review(card).await?;
+        self.grant = Some(list);
+        let mut skipped = 0;
+        // The mode and the settings the list was approved under, checked
+        // before each gap and after it: a change stops the list at once.
+        let unchanged = |run: &Self| -> Result<()> {
+            run.check_drive_mode()
+                .map_err(|_| anyhow::anyhow!(grant::LIST_CHANGED))?;
+            ensure!(permissions()? == p, grant::LIST_CHANGED);
+            Ok(())
+        };
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                unchanged(self)?;
+                let gap = grant::gap(&engine.send_gap.lock().unwrap().clone());
+                tokio::time::sleep(gap).await;
+            }
+            self.ready().await?;
+            unchanged(self)?;
+            ensure!(counter.today()? < p.whatsapp.daily_cap, grant::CAP_REACHED);
+            if let Some(grant) = self.grant.as_mut() {
+                grant.start(i);
+            }
+            let goal = format!(
+                "Send one WhatsApp follow-up to the chat named {}. Find and open that chat in WhatsApp, then type this exact message into its message box with submit true, as one type action whose goal is \"Type the message\", changing nothing: {}",
+                json!(item.chat),
+                json!(item.text)
+            );
+            let done = self.agent_loop(c, &goal, None).await;
+            self.ready().await?;
+            if !self.grant.as_ref().is_some_and(|g| g.was_sent(i)) {
+                skipped += 1;
+                let why = done
+                    .err()
+                    .map_or_else(|| grant::SKIPPED.to_string(), |e| e.to_string());
+                // Checked and counted, but its input never left.
+                let why = if self.grant.as_ref().is_some_and(|g| g.held(i)) {
+                    format!("not sent: {why}")
+                } else {
+                    why
+                };
+                self.log(
+                    "skipped",
+                    &format!("Follow-up {} skipped", i + 1),
+                    &c.k.redactor.display(&why),
+                    None,
+                    None,
+                    None,
+                )?;
+            }
+        }
+        self.grant = None;
+        let sent = items.len() - skipped;
+        Ok(json!({
+            "answer": format!("Sent {sent} of {} WhatsApp follow-ups; skipped {skipped}.", items.len()),
+            "sent": sent,
+            "skipped": skipped,
+        }))
     }
     /// Kommo / amoCRM in a tenant build (see `kommo`): every input step on
     /// a Kommo window gets a card, a change's card names the lead, the field

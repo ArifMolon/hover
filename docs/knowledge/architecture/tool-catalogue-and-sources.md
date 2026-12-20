@@ -29,7 +29,7 @@ sources:
     title: Tenant source wiring and the tenant_sign_in control
 ---
 
-Built-in tools live in the static `CATALOGUE` in `src-rust/src/tools.rs`.[^tools-rs] Each record holds its name, input schema, descriptions, allowed callers, irreversibility flag, handler, and result summary formatter; Gemini Live, Duplex, Fish, Fish Realtime, MCP formats, and voice prompt tool lists are all rendered from those records.[^tools-rs] Callers are checked at both discovery and invocation so no transport can opt into another origin's permissions.[^tools-rs]
+Built-in tools live in the static `CATALOGUE` in `src-rust/src/tools.rs`.[^tools-rs] Each record holds its name, input schema, descriptions, allowed callers, irreversibility flag, handler, and result summary formatter; Gemini Live, Duplex, Fish, Fish Realtime, MCP formats, and voice prompt tool lists are all rendered from those records.[^tools-rs] Callers are checked at both discovery and invocation so no transport can opt into another origin's permissions.[^tools-rs] `whatsapp_follow_up_list` (WhatsApp mode C, `Kind::Messages`: a list of `{chat, text}`) is a native voice tool with no MCP face and no client (Fish, Duplex, bridge) form; it is declared to voice models, shown in the interface and dispatched only in a tenant build (`offered`; elsewhere a call gets "Unknown local tool"), and a call refuses unless the tenant allows mode C. It starts the list as its own run and returns once the list's card is shown.[^tools-rs]
 
 # Runtime Tool Sources
 

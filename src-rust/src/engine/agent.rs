@@ -810,6 +810,7 @@ impl Run<'_> {
         let start = Instant::now();
         let window = latest.window.clone();
         tokio::task::spawn_blocking(move || dev.dispatch(&latest.window, &a, &lock, t)).await??;
+        self.list_dispatched();
         f.clocks.dispatch = elapsed(start);
         self.kommo_typed(&window, action).await?;
         Ok(None)

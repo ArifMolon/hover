@@ -144,26 +144,38 @@ pub fn gate(p: &Permissions, f: &Frame, fields: &[String], a: &mut Action) -> Ga
     if !modes.send_each {
         return Gate::Refuse(DRAFT_ONLY);
     }
-    let Some(chat) = chat else {
-        return Gate::Refuse(NO_CHAT);
-    };
+    match outgoing(f, fields, a) {
+        Err(why) => Gate::Refuse(why),
+        Ok((chat, text)) => Gate::Card {
+            label: format!("Send on WhatsApp to {chat}"),
+            details: format!("Send in the WhatsApp chat with {chat}:\n{text}"),
+        },
+    }
+}
+
+/// The open chat and the exact message send step `a` puts in it: the Type's
+/// text into an empty box, or the box's one value. Mode B shows them on its
+/// card; mode C compares them with the list item.
+pub fn outgoing(
+    f: &Frame,
+    fields: &[String],
+    a: &Action,
+) -> Result<(String, String), &'static str> {
+    let chat = open_chat(f).ok_or(NO_CHAT)?;
     let text = match &a.gesture {
         Gesture::Type { .. } if fields.iter().any(|v| !v.trim().is_empty()) => {
-            return Gate::Refuse(BOX_NOT_EMPTY)
+            return Err(BOX_NOT_EMPTY)
         }
         Gesture::Type { text, .. } => text,
         _ => match fields {
             [one] if !one.trim().is_empty() => one,
-            _ => return Gate::Refuse(NO_BOX),
+            _ => return Err(NO_BOX),
         },
     };
     if text.encode_utf16().count() > MAX_MESSAGE {
-        return Gate::Refuse(TOO_LONG);
+        return Err(TOO_LONG);
     }
-    Gate::Card {
-        label: format!("Send on WhatsApp to {chat}"),
-        details: format!("Send in the WhatsApp chat with {chat}:\n{text}"),
-    }
+    Ok((chat, text.clone()))
 }
 
 fn draft(chat: Option<&str>, text: &str) -> Gate {

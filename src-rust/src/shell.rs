@@ -1847,14 +1847,15 @@ fn startup(app: &AppHandle) -> Result<()> {
     }
     let device = Arc::new(Native);
     let h = app.clone();
-    let rt = Arc::new(Runtime::new(
+    let rt = Runtime::new(
         dir,
         device.clone(),
         keys,
         prefs,
         Arc::new(Network),
         Arc::new(move |kind, payload| display_event(&h, kind, payload)),
-    )?);
+    )?
+    .shared();
     rt.attach_catalog(app.clone());
     // The user's Honcho profile reaches the instructions once it arrives;
     // nothing waits for it.
