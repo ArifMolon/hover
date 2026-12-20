@@ -16,7 +16,22 @@ const faults = [],
   checks = []
 const only = process.env.ENGINE
 const local = 'http://127.0.0.1:17773/'
-const fixtures = () => {
+// The snapshot's catalogue: tools from the golden fixture, provider text as
+// src-rust/src/providers/*.rs publishes it.
+const catalogue = {
+  tools: JSON.parse(await readFile(new URL('../src-rust/tests/fixtures/tool-catalogue.json', import.meta.url), 'utf8')).catalogue.tools,
+  providers: [
+    { id: 'codex', label: 'Codex · ChatGPT', short: 'Codex', description: 'Uses your ChatGPT subscription through Codex CLI.' },
+    { id: 'claude', label: 'Claude · Subscription', short: 'Claude', description: 'Uses your selected account through Claude Code.' },
+    { id: 'anthropic', label: 'Anthropic API', short: 'Anthropic API', description: 'Uses the Messages API with your Anthropic key.' },
+    { id: 'gemini', label: 'Gemini 4 Neon · API', short: 'Neon', description: 'Google AI credits · Shares a key with Decision 2 and Gemini Live.' },
+    { id: 'carbon', label: 'Gemini 4 Carbon · API', short: 'Carbon', description: 'Google AI credits · Shares a key with Decision 2 and Gemini Live.' },
+    { id: 'local', label: 'Local model', short: 'Local model', description: 'Use Ollama, LM Studio or another model server on this computer.' },
+    { id: 'compatible', label: 'Compatible API', short: 'Compatible API', description: 'This HTTPS endpoint receives your requests. Its key is tied to the saved API base.' },
+    { id: 'openai', label: 'OpenAI API', short: 'OpenAI API', description: 'Uses the Responses API with storage disabled.' },
+  ],
+}
+const fixtures = (catalogue) => {
   const surface = new URLSearchParams(location.search).get('surface')
   const callbacks = [],
     listeners = []
@@ -66,6 +81,7 @@ const fixtures = () => {
     state: 'idle',
     shortcut: 'Alt+Space',
     cost: [0, 0, 0],
+    catalogue,
   }
   const step = {
     at: '2026-12-01T19:02:01Z',
@@ -391,7 +407,7 @@ const run = async (engine) => {
         })
       })
       await page.addInitScript({ path: axeSource })
-      await page.addInitScript(fixtures)
+      await page.addInitScript(fixtures, catalogue)
       await page.goto(local + 'index.html?surface=' + surface)
       const snap = async (label) => {
         await page.evaluate(async () => {
