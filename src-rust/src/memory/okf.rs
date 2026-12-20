@@ -213,7 +213,7 @@ fn read(bundle: &Path, project: &str, file: &Path) -> Option<Doc> {
         })
         .unwrap_or_default();
     Some(Doc {
-        id: plain(&format!("{project}/{inner}")),
+        id: doc_id(bundle, project, &inner),
         project: project.to_owned(),
         path: file.to_string_lossy().into_owned(),
         head_lower: format!("{title}\n{description}").to_lowercase(),
@@ -222,6 +222,27 @@ fn read(bundle: &Path, project: &str, file: &Path) -> Option<Doc> {
         description,
         lines,
         at,
+    })
+}
+
+/// `<project>-<hash of the bundle path>/<path in bundle>`, so two projects
+/// whose folders share a name differ. An id over the seam's limit hashes
+/// the path in the bundle too.
+fn doc_id(bundle: &Path, project: &str, inner: &str) -> String {
+    let project = plain(project);
+    let bundle = fnv(bundle.to_string_lossy().as_bytes());
+    let id = format!("{project}-{bundle:08x}/{}", plain(inner));
+    if id.len() <= super::ID_CHARS {
+        return id;
+    }
+    let short = &project[..project.len().min(100)];
+    format!("{short}-{bundle:08x}/{:08x}", fnv(inner.as_bytes()))
+}
+
+/// 32-bit FNV-1a: short and the same on every build, unlike `DefaultHasher`.
+fn fnv(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5, |hash, byte| {
+        (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193)
     })
 }
 
@@ -328,7 +349,9 @@ mod tests {
         let file = root
             .path()
             .join("shop/docs/knowledge/decisions/payments.md");
-        assert_eq!(hits[0].id, "shop/decisions/payments.md");
+        let id = |hit: &Hit| hit.id.as_str().unwrap().to_owned();
+        assert!(id(&hits[0]).starts_with("shop-"));
+        assert!(id(&hits[0]).ends_with("/decisions/payments.md"));
         assert_eq!(
             hits[0].body,
             format!(
@@ -336,7 +359,7 @@ mod tests {
                 file.display()
             )
         );
-        assert_eq!(hits[1].id, "shop/architecture/storage.md");
+        assert!(id(&hits[1]).ends_with("/architecture/storage.md"));
         assert!(hits[1]
             .body
             .ends_with("\nInvoices name the payment provider in a column."));
@@ -366,6 +389,44 @@ mod tests {
         assert_eq!(knowledge.save("x").await.unwrap_err().to_string(), refused);
         let forget = knowledge.forget(&"shop/a.md".into()).await;
         assert_eq!(forget.unwrap_err().to_string(), refused);
+    }
+
+    #[tokio::test]
+    async fn projects_with_the_same_folder_name_get_different_ids() {
+        let root = tempfile::tempdir().unwrap();
+        for parent in ["odoo", "repos"] {
+            let bundle = format!("{parent}/agency/docs/knowledge");
+            write(root.path(), &format!("{bundle}/index.md"), "# Agency\n");
+            write(
+                root.path(),
+                &format!("{bundle}/rules.md"),
+                "# Agency rule\n",
+            );
+        }
+        let knowledge = knowledge(root.path());
+        let hits = knowledge.recall("agency").await.unwrap();
+        let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str().unwrap()).collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        for id in ids {
+            assert!(
+                id.starts_with("agency-") && id.ends_with("/rules.md"),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_id_stays_within_the_seams_limit() {
+        let bundle = Path::new("/a/docs/knowledge");
+        let project = "p".repeat(150);
+        let one = doc_id(bundle, &project, &format!("{}/one.md", "d".repeat(150)));
+        let two = doc_id(bundle, &project, &format!("{}/two.md", "d".repeat(150)));
+        assert_ne!(one, two);
+        for id in [one, two] {
+            assert!(id.len() <= 200, "{}", id.len());
+            assert_eq!(plain(&id), id);
+        }
     }
 
     #[test]
