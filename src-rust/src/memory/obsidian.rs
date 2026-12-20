@@ -13,6 +13,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+use unicode_normalization::UnicodeNormalization;
 
 pub const NAME: &str = "notes";
 
@@ -179,10 +180,11 @@ fn title(text: &str) -> String {
 }
 
 /// Letters, digits, single spaces, `-` and `_`; anything else is a space.
-/// So no separator, no dot and no hidden name survive.
+/// So no separator, no dot and no hidden name survive. Composed first, so a
+/// decomposed letter's mark is not taken for a separator.
 fn slug(title: &str) -> String {
     let kept: String = title
-        .chars()
+        .nfc()
         .map(|c| {
             if c.is_alphanumeric() || c == '-' || c == '_' {
                 c
@@ -680,6 +682,9 @@ mod tests {
         assert!(wide.len() <= NAME_BYTES && wide.chars().count() == NAME_BYTES / 4);
         assert_eq!(slug(&format!("{} tail", "a".repeat(79))), "a".repeat(79));
         assert_eq!(slug(" .. / \\ "), "");
+        // Decomposed letters (a base and a combining mark) come out whole.
+        let nfd = title("# C\u{327}al\u{131}s\u{327}ma plan\u{131}\nx");
+        assert_eq!(slug(&nfd), "\u{c7}al\u{131}\u{15f}ma plan\u{131}");
     }
 
     /// A target built in code skips the config's name check; the folder
