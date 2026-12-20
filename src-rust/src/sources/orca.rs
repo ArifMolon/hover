@@ -657,14 +657,12 @@ mod tests {
         for allow in [false, true] {
             let fake = Fake::printing(ok(json!({"requestId":"q1"})));
             let asked = Arc::default();
-            let sources = Sources::new(
-                vec![Box::new(Orca::new(Box::new(fake.clone())))],
-                Some(Arc::new(Approver(allow, Arc::clone(&asked)))),
-            );
+            let sources = Sources::new(vec![Box::new(Orca::new(Box::new(fake.clone())))]);
             let out = block(sources.call(
                 "orca_send_message",
                 json!({"session":SESSION,"text":"Please run the tests"}),
                 &Redactor::default(),
+                &Approver(allow, Arc::clone(&asked)),
             ))
             .unwrap();
             let cards = asked.lock().unwrap();
@@ -677,11 +675,11 @@ mod tests {
     }
 
     #[test]
-    fn without_an_approver_orca_offers_only_its_reads() {
+    fn orca_offers_its_reads_and_both_writes() {
         let fake = Fake::printing(ok(json!({})));
-        let sources = Sources::new(vec![Box::new(Orca::new(Box::new(fake)))], None);
-        assert!(sources.tools().all(|t| !t.irreversible));
-        assert_eq!(sources.tools().count(), 5);
+        let sources = Sources::new(vec![Box::new(Orca::new(Box::new(fake)))]);
+        assert_eq!(sources.tools().count(), 7);
+        assert_eq!(sources.tools().filter(|t| t.irreversible).count(), 2);
     }
 
     #[test]

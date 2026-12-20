@@ -772,6 +772,13 @@ pub(crate) async fn voice_tool(
 ) -> Result<Value> {
     voice_tool_from(rt, name, args, chat, native, crate::sources::installed()).await
 }
+/// A source write asks on Hover's confirmation card.
+struct Confirm<'a>(&'a Runtime);
+impl crate::sources::Approve for Confirm<'_> {
+    fn approve<'a>(&'a self, ask: &'a crate::sources::Ask) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(self.0.confirm(&ask.label, &ask.details))
+    }
+}
 async fn voice_tool_from(
     rt: &Runtime,
     name: &str,
@@ -786,7 +793,9 @@ async fn voice_tool_from(
     match voice {
         Some(voice) => run_voice(rt, voice, args, Some(chat)).await,
         None if native && sources.has(name) => {
-            sources.call(name, args, &rt.secrets().redactor).await
+            sources
+                .call(name, args, &rt.secrets().redactor, &Confirm(rt))
+                .await
         }
         None => anyhow::bail!("Unknown local tool"),
     }
@@ -1341,7 +1350,7 @@ mod tests {
             },"required":["session"],"additionalProperties":false}),
             irreversible: false,
         };
-        Sources::new(vec![Box::new(Peek(vec![tool]))], None)
+        Sources::new(vec![Box::new(Peek(vec![tool]))])
     }
 
     #[test]

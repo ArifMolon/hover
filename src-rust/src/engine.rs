@@ -1500,6 +1500,55 @@ impl Runtime {
         self.changed.notify_waiters();
         Ok(())
     }
+    /// Ask the user to approve one outside action that cannot be undone,
+    /// on the same confirmation card a desktop step uses. The card holds
+    /// the desktop run lock: while it is open a desktop task cannot start,
+    /// and while a desktop task runs the action is refused, not queued.
+    /// False when the user declines, the card times out or a stop ends it.
+    pub(crate) async fn confirm(&self, label: &str, details: &str) -> Result<bool> {
+        self.confirm_within(label, details, Duration::from_secs(REVIEW_TTL))
+            .await
+    }
+    async fn confirm_within(&self, label: &str, details: &str, ttl: Duration) -> Result<bool> {
+        const BUSY: &str = "Sohi is busy with a desktop task; try again when it ends";
+        let ticket = {
+            let active = self.active.lock().unwrap();
+            // An open card also holds the lock, so `begin` refuses it too.
+            ensure!(active.is_none(), BUSY);
+            self.lock.begin().context(BUSY)?
+        };
+        // Finish the ticket and close the card on every path.
+        struct Held<'a>(&'a Runtime, u64);
+        impl Drop for Held<'_> {
+            fn drop(&mut self) {
+                self.0.lock.finish(self.1);
+                self.0.dismiss(self.1);
+            }
+        }
+        let _held = Held(self, ticket);
+        ensure!(self.lock.reviewing(ticket), "Action cancelled");
+        let card = Review {
+            nonce: Uuid::new_v4().to_string(),
+            req_id: Uuid::new_v4().to_string(),
+            label: short(label, 160),
+            context: short(details, 360),
+            reason: "This cannot be undone".into(),
+            details: short(details, 2000),
+            probability: 1.0,
+            rect: Rect::default(),
+            expires: (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+                + ttl.as_millis() as i64,
+        };
+        let (tx, rx) = oneshot::channel();
+        *self.pending.lock().unwrap() = Some(Pending {
+            card: card.clone(),
+            ticket,
+            created: Instant::now(),
+            answer: tx,
+        });
+        self.event("review", json!(card));
+        Ok(matches!(tokio::time::timeout(ttl, rx).await, Ok(Ok(true))))
+    }
     fn dismiss(&self, t: u64) {
         let mut pending = self.pending.lock().unwrap();
         if pending.as_ref().is_some_and(|v| v.ticket == t) {
@@ -3638,5 +3687,107 @@ mod understanding_tests {
         assert_eq!(seen.lane, Some((Lane::DesktopReflex, true)));
         let unsure = understand("mute_sound", 0.3, false, "hmm");
         assert_eq!((unsure.canonical, unsure.lane), (None, None));
+    }
+}
+
+#[cfg(test)]
+mod confirm_tests {
+    use super::*;
+
+    fn runtime(dir: &std::path::Path, events: Arc<Mutex<Vec<String>>>) -> Runtime {
+        Runtime::new(
+            dir.into(),
+            Arc::new(crate::platform::Native),
+            Keys::default(),
+            Prefs::default(),
+            Arc::new(Network),
+            Arc::new(move |name, _| events.lock().unwrap().push(name.into())),
+        )
+        .unwrap()
+    }
+    /// Wait for the card, check it holds the lock, then answer it.
+    async fn answer(rt: &Runtime, allow: bool) {
+        let card = loop {
+            if let Some(card) = rt.card() {
+                break card;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(rt.lock.state(), "review");
+        assert!(rt.lock.begin().is_none(), "a desktop task started");
+        assert_eq!(card.label, "Send a message");
+        rt.respond(&card.nonce, allow).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_answered_card_returns_the_answer_and_frees_the_lock() {
+        for allow in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let events = Arc::default();
+            let rt = runtime(dir.path(), Arc::clone(&events));
+            let (approved, ()) = tokio::join!(
+                rt.confirm_within("Send a message", "To s1", Duration::from_secs(5)),
+                answer(&rt, allow)
+            );
+            assert_eq!(approved.unwrap(), allow);
+            assert_eq!(rt.lock.state(), "idle");
+            assert!(rt.card().is_none());
+            assert!(events.lock().unwrap().contains(&"review".to_string()));
+            let t = rt.lock.begin().expect("a desktop task can start again");
+            rt.lock.finish(t);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_card_times_out_as_no_and_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = Arc::default();
+        let rt = runtime(dir.path(), Arc::clone(&events));
+        let approved = rt
+            .confirm_within("Send a message", "To s1", Duration::from_millis(30))
+            .await;
+        assert!(!approved.unwrap());
+        assert_eq!(rt.lock.state(), "idle");
+        assert!(rt.card().is_none());
+        assert_eq!(
+            events.lock().unwrap().as_slice(),
+            ["review".to_string(), "dismiss".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_the_card_is_open_is_a_no() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime(dir.path(), Arc::default());
+        let stop = async {
+            while rt.card().is_none() {
+                tokio::task::yield_now().await;
+            }
+            rt.stop();
+        };
+        let (approved, ()) = tokio::join!(
+            rt.confirm_within("Send a message", "To s1", Duration::from_secs(5)),
+            stop
+        );
+        assert!(!approved.unwrap());
+        assert_eq!(rt.lock.state(), "idle");
+        assert!(rt.card().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_running_desktop_task_makes_it_busy_not_queued() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = Arc::default();
+        let rt = runtime(dir.path(), Arc::clone(&events));
+        let task = rt.lock.begin().unwrap();
+        let err = rt.confirm("Send a message", "To s1").await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Sohi is busy with a desktop task; try again when it ends"
+        );
+        assert!(rt.card().is_none());
+        assert!(events.lock().unwrap().is_empty());
+        assert!(rt.lock.live(task), "the desktop task was disturbed");
+        rt.lock.finish(task);
     }
 }
