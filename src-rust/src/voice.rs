@@ -35,6 +35,12 @@ pub(crate) fn instructions(native: bool) -> String {
     instructions_as(brand::NAME, native, profile.as_deref())
 }
 
+/// The instructions without the user's profile, for a prompt that is
+/// stored rather than sent for one session.
+pub(crate) fn fixed_instructions(native: bool) -> String {
+    instructions_as(brand::NAME, native, None)
+}
+
 /// `profile` is the cached user profile line; it ends the text, so the
 /// fixed part stays a stable prefix.
 fn instructions_as(brand: &str, native: bool, profile: Option<&str>) -> String {
