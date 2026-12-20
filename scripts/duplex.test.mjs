@@ -2,6 +2,14 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Captions, DuplexPeer } from '../public/duplex.js'
 import { Conversation } from '../public/audio.js'
+import { readFileSync } from 'node:fs'
+import { readTools } from '../public/voice-tools.js'
+
+// The voice tool list arrives in the snapshot; load it as the app would.
+readTools(
+  JSON.parse(readFileSync(new URL('../src-rust/tests/fixtures/tool-catalogue.json', import.meta.url), 'utf8'))
+    .catalogue.tools,
+)
 
 test('Overlapping live speakers retain separate captions, never interim text', () => {
   const queue = new Captions()
