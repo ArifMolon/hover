@@ -3741,3 +3741,44 @@ fn a_record_word_needs_the_project_next_to_it() {
         Some((Owner::Knowledge, Op::Read, _))
     ));
 }
+
+// --- Follow-up 3: the round-3 review's findings (CLOSE-fix-review3.md) ---
+
+/// K-M1: a note's own words end at a second clause that does work.
+#[tokio::test]
+async fn a_second_clause_after_a_note_is_still_a_task() {
+    use reflexdesk::engine::preview::{preview, Context};
+    for said in [
+        "Make a note that the deploy failed and open Safari.",
+        "Toplantı saatini not al ve takvimi aç.",
+        "Bundan sonra cevaplar sayfasında yeni bileşeni kullan.",
+    ] {
+        let route = preview(said, Context::default()).route;
+        assert!(route.starts_with("lane."), "{said}: {route}");
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+        let notes = pad(&mut rt, "notes", Access::Append, false);
+        let _ = rt.run("k1".into(), said.into(), Origin::Local).await;
+        assert!(honcho.saved.lock().unwrap().is_empty(), "{said}");
+        assert!(notes.saved.lock().unwrap().is_empty(), "{said}");
+        assert!(local_facts(&rt).is_empty(), "{said}");
+    }
+}
+
+/// K-L1: a save command wins over a project form with no knowledge cue,
+/// and "my X's" alone keeps a person's thing from being a project's.
+#[tokio::test]
+async fn a_save_command_wins_over_a_project_form() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    projects_named(&mut rt, &REAL_PROJECTS);
+    for said in [
+        "Save the teacher's rules: always grade on Fridays.",
+        // No preference cue: the save command alone wins.
+        "Save the teacher's rules: grade on Fridays.",
+    ] {
+        let spoken = spoken_save(&rt, json!({ "fact": said })).await;
+        assert_eq!(spoken["saved"], true, "{said}: {spoken}");
+    }
+    let got = real_ctx_rules("What are my teacher's rules for homework?", &REAL_PROJECTS);
+    assert!(got.is_none_or(|(o, _, _)| o != Owner::Knowledge), "{got:?}");
+}

@@ -639,12 +639,23 @@ fn holds_task(folded: &str) -> bool {
     static ANSWERS: LazyLock<Regex> = LazyLock::new(|| {
         re(concat!(
             r"\b(?:in (?:your|the|all|my) (?:answers?|replies|responses?)|",
-            r"when you (?:answer|reply|respond|write)|cevaplar\w*|cevabin\w*|yanitlar\w*|yanitin\w*)\b"
+            r"when you (?:answer|reply|respond|write)|(?:cevap|yanit)lar(?:i[nm]?)?da|(?:cevap|yanit) verirken)\b"
         ))
     });
     static USE: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:use|kullan\w*)\b"));
     let head = folded.split(':').next().unwrap_or_default();
-    let head = NOTE_WORDS.find(head).map_or(head, |m| &head[..m.start()]);
+    // The note's words end at a second clause: "… and open Safari", "… ve
+    // takvimi aç" is work again.
+    static CLAUSE: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:and|then|ve|sonra)\b"));
+    let head = match NOTE_WORDS.find(head) {
+        Some(m) => {
+            let rest = &head[m.end()..];
+            let later = CLAUSE.find(rest).map_or("", |c| &rest[c.start()..]);
+            format!("{} {later}", &head[..m.start()])
+        }
+        None => head.to_owned(),
+    };
+    let head = head.as_str();
     let head = LANGUAGE.replace_all(head, " ");
     let head = if ANSWERS.is_match(&head) {
         USE.replace_all(&head, " ").into_owned()
@@ -735,7 +746,10 @@ pub fn names_project(said: &str, project: &str) -> bool {
     !project.is_empty() && said.windows(project.len()).any(|w| w == project.as_slice())
 }
 
-/// What a project's knowledge records, asked of a project named bare.
+/// A save command: with no knowledge cue it wins over a project form.
+static SAVE_COMMAND: LazyLock<Regex> =
+    LazyLock::new(|| re(r"\b(?:save|remember|kaydet\w*|hatirla\w*|not al\w*)\b"));
+
 /// What a project's knowledge records, asked of a project named next to it.
 const RECORD_WORDS: &str = concat!(
     r"document(?:ed|ation)|conventions?|decisions?|decided|architecture|concepts?|",
@@ -832,9 +846,8 @@ fn named_owner(folded: &str, ctx: &Context) -> Option<(Owner, &'static str)> {
         || LEANING.is_match(folded) && SELF.is_match(folded);
     // A project form alone loses to a save command or a preference: "my
     // teacher's …" said to remember is the user's fact.
-    let project = names_a_project_as_one(folded, ctx)
-        && !preference
-        && !matches!(command(folded), Some((true, _)));
+    let project =
+        names_a_project_as_one(folded, ctx) && !preference && !SAVE_COMMAND.is_match(folded);
     if HONCHO.is_match(folded) {
         Some((Owner::Honcho, "honcho"))
     } else if KNOWLEDGE.is_match(folded) || project {
