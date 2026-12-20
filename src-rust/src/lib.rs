@@ -8,6 +8,7 @@ pub mod doctor;
 pub mod endpoint;
 pub mod firecrawl;
 pub mod guard;
+pub mod kommo;
 pub mod mcp;
 pub mod memory;
 pub mod model;

@@ -797,6 +797,7 @@ impl Run<'_> {
             same,
             "The target moved or the screen changed. I discarded the action."
         );
+        self.kommo_same_page().await?;
         platform::validate(&latest, action, &engine.lock, self.ticket)?;
         self.check_drive_mode()?;
         f.clocks.safety += elapsed(start);
@@ -807,9 +808,11 @@ impl Run<'_> {
             action.clone(),
         );
         let start = Instant::now();
+        let window = latest.window.clone();
         tokio::task::spawn_blocking(move || dev.dispatch(&latest.window, &a, &lock, t)).await??;
         self.list_dispatched();
         f.clocks.dispatch = elapsed(start);
+        self.kommo_typed(&window, action).await?;
         Ok(None)
     }
     async fn verify_agent_action(

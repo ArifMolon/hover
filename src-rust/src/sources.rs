@@ -9,8 +9,9 @@
 //! outside text, so it goes through the injection guard and the redactor and
 //! is capped before it reaches a model. Nothing a source returns is logged.
 //!
-//! Only native voice sessions (Gemini Live and Fish Realtime) see source
-//! tools. Duplex, the Fish agent and the MCP server keep the catalogue only.
+//! Native voice sessions (Gemini Live and Fish Realtime) see source tools;
+//! typed chat sees only the read-only ones. Duplex, the Fish agent and the
+//! MCP server keep the catalogue only.
 pub mod mcp_client;
 pub mod mcp_http;
 pub mod orca;
@@ -152,6 +153,10 @@ impl Sources {
     /// The tools a native voice session sees.
     pub fn tools(&self) -> impl Iterator<Item = &SourceTool> {
         self.current().map(|(_, tool)| tool)
+    }
+    /// The tools typed chat sees: those the source says only read.
+    pub fn read_only_tools(&self) -> impl Iterator<Item = &SourceTool> {
+        self.tools().filter(|tool| tool.read_only)
     }
     /// The same tools as the interface shows them: under the source's
     /// name with a generic icon.

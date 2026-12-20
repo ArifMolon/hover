@@ -161,6 +161,31 @@ pub fn whatsapp_window(app: &str, title: &str, address: Option<&str>) -> Option<
     )
 }
 
+const KOMMO: [&str; 3] = ["kommo.com", "amocrm.com", "amocrm.ru"];
+
+/// Whether a window shows Kommo / amoCRM: `None` for a browser page whose
+/// address cannot be read, as in `whatsapp_window`.
+pub fn kommo_window(app: &str, title: &str, address: Option<&str>) -> Option<bool> {
+    matches(app, title, address, &["kommo", "amocrm"], &KOMMO)
+}
+
+/// Whether `url` is on a Kommo / amoCRM host. Rust code never calls one:
+/// Kommo work goes through the browser, never its API.
+pub fn kommo_host(url: &str) -> bool {
+    host(url).is_some_and(|h| on(&h, &KOMMO))
+}
+
+fn host(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url).ok()?;
+    Some(url.host_str()?.trim_end_matches('.').to_ascii_lowercase())
+}
+
+fn on(host: &str, domains: &[&str]) -> bool {
+    domains
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
 fn shows(app: &str, title: &str, address: Option<&str>, names: &[&str], domains: &[&str]) -> bool {
     matches(app, title, address, names, domains).unwrap_or(true)
 }
@@ -179,17 +204,7 @@ fn matches(
     if !crate::navigation::is_browser(app) {
         return Some(false);
     }
-    let host = address
-        .and_then(|a| reqwest::Url::parse(a).ok())
-        .and_then(|u| {
-            u.host_str()
-                .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
-        })?;
-    Some(
-        domains
-            .iter()
-            .any(|d| host == *d || host.ends_with(&format!(".{d}"))),
-    )
+    Some(on(&host(address?)?, domains))
 }
 
 /// Where the settings in use came from, and when.
@@ -234,6 +249,11 @@ pub fn parse(json: &str, tenant: &str) -> Result<TenantSettings> {
         ensure!(
             source.url.starts_with("https://"),
             "Source {} must use https",
+            source.name
+        );
+        ensure!(
+            !kommo_host(&source.url),
+            "Source {} is on Kommo: Kommo is used in the browser, never through its API",
             source.name
         );
     }
