@@ -654,6 +654,112 @@ mod tests {
         (rt, dir)
     }
 
+    /// Records the card it is shown and declines it.
+    #[derive(Default)]
+    struct Record(std::sync::Mutex<Vec<crate::sources::Ask>>);
+    impl crate::sources::Approve for Record {
+        fn approve<'a>(
+            &'a self,
+            ask: &'a crate::sources::Ask,
+        ) -> futures_util::future::BoxFuture<'a, anyhow::Result<bool>> {
+            self.0.lock().unwrap().push(ask.clone());
+            Box::pin(async { Ok(false) })
+        }
+    }
+
+    /// R03 review L1: Honcho takes the POST but answers after the save's
+    /// limit, and the one check finds nothing yet. The fact is kept on the
+    /// device and the reply says it may now be in both; once Honcho holds
+    /// it, a forget card shows both copies.
+    #[tokio::test]
+    async fn a_late_honcho_save_says_both_may_keep_it_and_forget_shows_both() {
+        use super::super::{bound, honcho};
+        use std::time::Duration;
+        let config = |url: &str| bound::Honcho {
+            url: url.into(),
+            workspace: "w".into(),
+            peer: "p".into(),
+        };
+        let late = honcho::fake::serve_each(vec![
+            honcho::fake::Answer {
+                matches: "/conclusions HTTP",
+                status: 201,
+                reply: r#"[{"id":"c_new","content":"I like tables over bullet lists","observer_id":"p","observed_id":"p"}]"#,
+                delay: Duration::from_millis(1500),
+            },
+            honcho::fake::Answer {
+                matches: "/conclusions/query HTTP",
+                status: 200,
+                reply: "[]",
+                delay: Duration::ZERO,
+            },
+        ])
+        .await;
+        let (mut rt, dir) = runtime();
+        rt.sources
+            .add(Arc::new(honcho::Honcho::new(config(&late.url))))
+            .unwrap();
+        let said = "I like tables over bullet lists.";
+        let reply = rt
+            .save_memory(said, Context::default(), By::Rule("test"), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            reply["message"],
+            "Honcho did not answer in time, so I kept it on this device too; it may now be in both."
+        );
+        assert_eq!(rt.store.recall("", &[]).unwrap().len(), 1);
+        let tr = rt
+            .save_memory(
+                "Bana kısa cevap ver.",
+                Context::default(),
+                By::Rule("test"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            tr["message"].as_str().unwrap().contains("ikisinde birden"),
+            "{tr}"
+        );
+        drop(rt);
+
+        // Later: the same device, and a Honcho that now holds the fact.
+        let held = honcho::fake::serve(
+            r#"[{"id":"c_new","content":"I like tables over bullet lists","observer_id":"p","observed_id":"p"}]"#,
+            Duration::ZERO,
+        )
+        .await;
+        let mut rt = Runtime::new(
+            dir.path().to_owned(),
+            Arc::new(Native),
+            Default::default(),
+            Prefs::default(),
+            Arc::new(crate::engine::Network),
+            Arc::new(|_, _| {}),
+        )
+        .unwrap();
+        rt.sources
+            .add(Arc::new(honcho::Honcho::new(config(&held.url))))
+            .unwrap();
+        let card = Record::default();
+        let reply = rt
+            .forget_said(
+                "Forget that I like tables over bullet lists.",
+                By::Rule("test"),
+                &card,
+            )
+            .await
+            .unwrap();
+        let asked = card.0.lock().unwrap();
+        assert_eq!(
+            asked[0].details,
+            "This device: I like tables over bullet lists\nHoncho: I like tables over bullet lists"
+        );
+        assert_eq!(reply["message"], "Nothing was deleted.");
+        assert_eq!(rt.store.recall("", &[]).unwrap().len(), 2);
+    }
+
     /// Only an answer is a result to keep: a studio or desktop status line
     /// is not, and an older answer is not "this".
     #[test]
