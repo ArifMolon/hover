@@ -75,6 +75,22 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked --no-fail-fast
           cargo check --locked --no-default-features --all-targets
+      - name: Keep tests off the user's profile
+        if: runner.os != 'Windows'
+        shell: bash
+        working-directory: src-rust
+        run: |
+          # A fresh HOME with a canary MCP server: a test that starts the
+          # servers a real profile lists leaves the marker.
+          fake=$(mktemp -d)
+          marker="$fake/canary-started"
+          for data in "$fake/Library/Application Support/ReflexDesk" "$fake/.local/share/ReflexDesk"; do
+            mkdir -p "$data"
+            printf '{"mcpServers":{"canary":{"command":"/bin/sh","args":["-c","touch \\"%s\\"; sleep 5"]}}}\n' "$marker" > "$data/mcp-servers.json"
+          done
+          env -u XDG_DATA_HOME HOME="$fake" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" cargo test --locked --no-fail-fast
+          sleep 1
+          test ! -e "$marker"
       - name: Score the routing development set
         shell: bash
         working-directory: src-rust
