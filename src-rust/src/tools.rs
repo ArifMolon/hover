@@ -1445,6 +1445,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_snapshot_publishes_the_catalogue() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(
+            dir.path().into(),
+            std::sync::Arc::new(crate::platform::Native),
+            Default::default(),
+            Default::default(),
+            std::sync::Arc::new(crate::engine::Network),
+            std::sync::Arc::new(|_, _| {}),
+        )
+        .unwrap();
+        let snapshot = rt.snapshot();
+        assert_eq!(
+            snapshot["catalogue"]["tools"],
+            json!(interface(CATALOGUE, &Sources::none()))
+        );
+        assert_eq!(
+            snapshot["catalogue"]["providers"].as_array().unwrap().len(),
+            8
+        );
+        assert!(snapshot["prefs"].is_object());
+    }
+
     /// A source with one irreversible tool that counts its runs.
     struct Post(
         Vec<SourceTool>,
