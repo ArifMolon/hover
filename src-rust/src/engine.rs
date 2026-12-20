@@ -310,6 +310,8 @@ struct Run<'a> {
     workflow_steps: Vec<WorkflowStep>,
     workflow_uncertain: bool,
     workflow_parent: Option<String>,
+    /// This run's Kommo changes not kept yet (see `kommo`).
+    kommo: crate::kommo::Ledger,
 }
 impl Drop for Run<'_> {
     fn drop(&mut self) {
@@ -2122,6 +2124,7 @@ impl Runtime {
             workflow_steps: Vec::new(),
             workflow_uncertain: false,
             workflow_parent: None,
+            kommo: Default::default(),
         };
         let ctx = Session {
             http: &self.http,
@@ -2740,12 +2743,27 @@ impl Run<'_> {
             return Ok(None);
         };
         let gate = match &action.gesture {
-            Gesture::OpenUrl { url } => whatsapp::url_gate(&tenant.permissions, url),
-            Gesture::Scroll { .. } | Gesture::Drag { .. } | Gesture::OpenApp { .. } => {
-                return Ok(None)
+            Gesture::OpenUrl { url } => {
+                if let Some(card) = self.kommo_leave(Some(url), verdict)? {
+                    return Ok(Some(card));
+                }
+                whatsapp::url_gate(&tenant.permissions, url)
             }
+            Gesture::OpenApp { .. } => return self.kommo_leave(None, verdict),
             _ => {
                 let address = self.engine.page_address(window, None).await;
+                if let Some(card) = self
+                    .kommo_card(&tenant, window, f, action, address.as_deref(), verdict)
+                    .await?
+                {
+                    return Ok(Some(card));
+                }
+                if matches!(
+                    action.gesture,
+                    Gesture::Scroll { .. } | Gesture::Drag { .. }
+                ) {
+                    return Ok(None);
+                }
                 match crate::tenant::whatsapp_window(&window.app, &window.title, address.as_deref())
                 {
                     Some(false) => return Ok(None),
@@ -2762,6 +2780,133 @@ impl Run<'_> {
             }
         };
         Self::whatsapp_verdict(gate, verdict)
+    }
+    /// Kommo / amoCRM in a tenant build (see `kommo`): every input step on
+    /// a Kommo window gets a card, a change's card names the lead, the field
+    /// and the new value, and a step it cannot name refuses. A browser page
+    /// whose address cannot be read counts when its text names Kommo;
+    /// without that, typing and saving there refuse.
+    async fn kommo_card(
+        &self,
+        tenant: &crate::tenant::TenantSettings,
+        window: &WindowInfo,
+        f: &Frame,
+        action: &Action,
+        address: Option<&str>,
+        verdict: &mut Verdict,
+    ) -> Result<Option<(String, String)>> {
+        use crate::{kommo, whatsapp::Gate};
+        let shown = crate::tenant::kommo_window(&window.app, &window.title, address);
+        let links = self.kommo_links(window, action).await;
+        if !shown.unwrap_or_else(|| kommo::signs(f)) {
+            // A change left unsaved in Kommo: no step in another window.
+            ensure!(!self.kommo.pending(), kommo::NO_LEAVE);
+            // An unknown page: WhatsApp's own rule refuses first.
+            if shown.is_some() || crate::whatsapp::gate_unknown(f, action) != Gate::Pass {
+                return Ok(None);
+            }
+            let page = kommo::Page {
+                lead: None,
+                address,
+                fields: &[],
+                links: &links,
+            };
+            return Self::whatsapp_verdict(kommo::gate_unknown(&page, f, action), verdict);
+        }
+        let fields = if self.kommo.reads_fields(action) {
+            self.field_values(window).await?
+        } else {
+            Vec::new()
+        };
+        let lead = kommo::lead(&window.title, address);
+        let page = kommo::Page {
+            lead: lead.as_deref(),
+            address,
+            fields: &fields,
+            links: &links,
+        };
+        let gate = kommo::gate(&tenant.permissions, &page, f, action, &self.kommo);
+        let Gate::Card { label, details } = gate else {
+            return Self::whatsapp_verdict(gate, verdict);
+        };
+        let card = (label, details);
+        ensure!(
+            !kommo::masked(&self.engine.keys.read().unwrap().redactor, &card),
+            kommo::MASKED
+        );
+        if *verdict == Verdict::Allow {
+            *verdict = Verdict::Confirm("Every step in Kommo is reviewed".into());
+        }
+        self.kommo.expect(window.clone(), address.map(String::from));
+        Ok(Some(card))
+    }
+    /// Opening a page or an app in a tenant build: refused while this run
+    /// left a change in Kommo unsaved; a Kommo page gets a card naming it.
+    fn kommo_leave(
+        &self,
+        url: Option<&str>,
+        verdict: &mut Verdict,
+    ) -> Result<Option<(String, String)>> {
+        if self.engine.tenant().is_none() {
+            return Ok(None);
+        }
+        ensure!(!self.kommo.pending(), crate::kommo::NO_LEAVE);
+        let Some(url) = url.filter(|u| crate::tenant::kommo_host(u)) else {
+            return Ok(None);
+        };
+        let card = (
+            format!("Kommo: open {url}"),
+            format!("In Kommo, open {url}. No field changes."),
+        );
+        ensure!(
+            !crate::kommo::masked(&self.engine.keys.read().unwrap().redactor, &card),
+            crate::kommo::MASKED
+        );
+        if *verdict == Verdict::Allow {
+            *verdict = Verdict::Confirm("Every step in Kommo is reviewed".into());
+        }
+        Ok(Some(card))
+    }
+    /// After the card and before input: the tab still shows the page the
+    /// Kommo card named.
+    async fn kommo_same_page(&self) -> Result<()> {
+        if let Some((window, address)) = self.kommo.expected() {
+            let now = self.engine.page_address(&window, None).await;
+            ensure!(now == address, crate::kommo::PAGE_CHANGED);
+        }
+        Ok(())
+    }
+    /// Right after a Type on Kommo: the field must hold exactly the typed
+    /// text, or the run stops before any other input.
+    async fn kommo_typed(&self, window: &WindowInfo, action: &Action) -> Result<()> {
+        if !matches!(action.gesture, Gesture::Type { .. }) || !self.kommo.checking() {
+            return Ok(());
+        }
+        for wait in [0, 40, 120, 250] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            if self.kommo.typed_exactly(&self.field_values(window).await?) {
+                return Ok(());
+            }
+        }
+        bail!(crate::kommo::NOT_EXACT)
+    }
+    /// The page's links, for a click on a link or tab in a browser.
+    async fn kommo_links(
+        &self,
+        window: &WindowInfo,
+        action: &Action,
+    ) -> Vec<platform::BrowserLink> {
+        if !crate::kommo::reads_links(action) || !crate::navigation::is_browser(&window.app) {
+            return Vec::new();
+        }
+        let dev = self.engine.device.clone();
+        let page = tokio::task::spawn_blocking(move || dev.browser_page(true)).await;
+        match page {
+            Ok(Ok(Some(page))) if (page.window.id, page.window.pid) == (window.id, window.pid) => {
+                page.links.unwrap_or_default()
+            }
+            _ => Vec::new(),
+        }
     }
     /// A refusal stops the step; a card is shown even where the guard allows.
     fn whatsapp_verdict(
@@ -2941,7 +3086,7 @@ impl Run<'_> {
                             ),
                         };
                         let action = Action { target, gesture };
-                        let verdict = guard::judge(
+                        let mut verdict = guard::judge(
                             &frame,
                             &step,
                             &agent::window_pick(choice),
@@ -2949,6 +3094,40 @@ impl Run<'_> {
                             self.origin,
                             false,
                         );
+                        // On Kommo, a direct shortcut gets its card too.
+                        if let (Verdict::Allow, Some(tenant)) = (&verdict, engine.tenant()) {
+                            let address = engine.page_address(&frame.window, None).await;
+                            let w = frame.window.clone();
+                            if let Some(kommo) = self
+                                .kommo_card(
+                                    &tenant,
+                                    &w,
+                                    &frame,
+                                    &action,
+                                    address.as_deref(),
+                                    &mut verdict,
+                                )
+                                .await?
+                            {
+                                let mut card = Review {
+                                    nonce: Uuid::new_v4().to_string(),
+                                    req_id: self.id.clone(),
+                                    label: String::new(),
+                                    context: String::new(),
+                                    reason: "Every step in Kommo is reviewed".into(),
+                                    details: String::new(),
+                                    probability: 0.,
+                                    rect: frame.window.bounds,
+                                    expires: review_expiry(),
+                                };
+                                crate::whatsapp::dress(&mut card, kommo, &c.k.redactor)
+                                    .map_err(anyhow::Error::msg)?;
+                                self.log("review", &card.label, &card.reason, None, None, None)?;
+                                self.review(card).await?;
+                                self.kommo_same_page().await?;
+                                verdict = Verdict::Allow;
+                            }
+                        }
                         if matches!(verdict, Verdict::Allow)
                             && platform::validate(&frame, &action, &engine.lock, self.ticket)
                                 .is_ok()
@@ -3576,6 +3755,7 @@ impl Run<'_> {
                         "Visual target changed. Repeat the task."
                     );
                 }
+                self.kommo_same_page().await?;
                 platform::validate(&latest, &action, &engine.lock, self.ticket)?;
                 self.check_drive_mode()?;
                 f.clocks.safety += elapsed(started);
@@ -3586,6 +3766,7 @@ impl Run<'_> {
                 let start = Instant::now();
                 tokio::task::spawn_blocking(move || dev.dispatch(&raw, &a, &lock, t)).await??;
                 f.clocks.dispatch = elapsed(start);
+                self.kommo_typed(&latest.window, &action).await?;
                 let start = Instant::now();
                 let mut feedback = None;
                 // A heading, spinner or focus ring can update before the clicked control.

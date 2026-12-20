@@ -102,6 +102,11 @@ impl Run<'_> {
             }
             _ => None,
         };
+        // Kommo: nothing opens over an unsaved change; a Kommo page gets a card.
+        let whatsapp = match self.kommo_leave(step.open_url.as_deref(), &mut verdict)? {
+            Some(card) => Some(card),
+            None => whatsapp,
+        };
         frame.clocks.safety = elapsed(start);
         let in_app = nav.browser.map(|b| format!(" in {b}")).unwrap_or_default();
         let display = self.display.as_ref().map(|d| d.id);
