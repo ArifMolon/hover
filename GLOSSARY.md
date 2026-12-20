@@ -26,6 +26,8 @@ Domain language for Sohi. Architecture vocabulary (module, interface, seam, adap
 
 **proje bilgisi**: Bağlı klasörlerde bulunan OKF bundle'larından okunan, salt okunur hafıza kaynağı (`knowledge`): projelerin kararları, kuralları ve durumu. _Avoid_: docs search.
 
+**Honcho**: Kullanıcının diğer asistanlarının (ör. Claude Code oturumları) onun hakkında öğrendiklerini tutan sunucu; Sohi onu salt okunur bir hafıza kaynağı (`honcho`) olarak okur: tercihler, alışkanlıklar, kişiler, süren işler. Peer card'ından çıkan kısa **profil özeti** ses talimatlarının sonuna veri olarak eklenir. _Avoid_: user memory.
+
 **Sohi**: Ürünün adı; Semroi şirketinin AI agent'ı. Hover, kodun geldiği upstream projenin adı olarak kalır. _Avoid_: Hover (ürün için).
 
 **tenant**: Sohi'nin kendisine özel kurulduğu bir müşteri kuruluş (ör. Myra Dental) ya da Semroi'nin kendisi. _Avoid_: müşteri hesabı.
