@@ -1,4 +1,5 @@
 use crate::{
+    brand::{self, brand},
     bridge,
     connections::Connections,
     engine::{Network, Runtime},
@@ -993,13 +994,19 @@ impl Desktop {
             #[cfg(target_os = "macos")]
             "reveal_app" => {
                 // Never accept a filesystem path from a webview.
-                let bundle =
-                    running_bundle().context("Launch the installed copy of Hover first.")?;
+                let bundle = running_bundle().context(concat!(
+                    "Launch the installed copy of ",
+                    brand!(),
+                    " first."
+                ))?;
                 let status = std::process::Command::new("/usr/bin/open")
                     .arg("-R")
                     .arg(bundle)
                     .status()?;
-                ensure!(status.success(), "Could not reveal Hover in Finder.");
+                ensure!(
+                    status.success(),
+                    concat!("Could not reveal ", brand!(), " in Finder.")
+                );
             }
             // Both the widget and the session answer can reopen an existing result.
             // Reuse the local decoder without asking an image provider for a new one.
@@ -1203,9 +1210,11 @@ impl Desktop {
                 }
             }
             "voice_minimize" if label == "console" => {
-                let console = app
-                    .get_webview_window("console")
-                    .context("The Hover console is unavailable")?;
+                let console = app.get_webview_window("console").context(concat!(
+                    "The ",
+                    brand!(),
+                    " console is unavailable"
+                ))?;
                 console.minimize()?;
             }
             "voice_meter" if label == "widget" => {
@@ -1657,10 +1666,16 @@ fn internal(u: &tauri::Url) -> bool {
         ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
     ) && u.port().is_none()
 }
+fn window_title(brand: &str, surface: Option<&str>) -> String {
+    match surface {
+        Some(surface) => format!("{brand} {surface}"),
+        None => brand.into(),
+    }
+}
 fn windows(app: &AppHandle) -> Result<()> {
     let protect_capture = !settings::env_flag("HOVER_ALLOW_CAPTURE");
     let main = WebviewWindowBuilder::new(app, "console", WebviewUrl::App("index.html".into()))
-        .title("Hover")
+        .title(window_title(brand::NAME, None))
         .inner_size(1220., 806.)
         .min_inner_size(940., 660.)
         .center()
@@ -1682,7 +1697,7 @@ fn windows(app: &AppHandle) -> Result<()> {
             id,
             WebviewUrl::App(format!("index.html?surface={id}").into()),
         )
-        .title(format!("Hover {id}"))
+        .title(window_title(brand::NAME, Some(id)))
         .decorations(false)
         .transparent(true)
         .shadow(false)
@@ -1955,12 +1970,12 @@ fn startup(app: &AppHandle) -> Result<()> {
     let console = item("console", "Open console")?;
     let widget = item("widget", "Show controls")?;
     let halt = item("stop", "Stop current task")?;
-    let quit = item("quit", "Quit Hover")?;
+    let quit = item("quit", concat!("Quit ", brand!()))?;
     let menu = Menu::with_items(app, &[&console, &widget, &halt, &quit])?;
     if let Some(icon) = app.default_window_icon() {
         TrayIconBuilder::new()
             .icon(icon.clone())
-            .tooltip("Hover")
+            .tooltip(brand::NAME)
             .menu(&menu)
             .show_menu_on_left_click(false)
             .on_tray_icon_event(|tray, event| {
@@ -2023,8 +2038,13 @@ fn profile_lock(dir: &std::path::Path) -> Result<()> {
         .truncate(false)
         .write(true)
         .open(dir.join("instance.lock"))?;
-    file.try_lock()
-        .map_err(|_| anyhow::anyhow!("Another copy of Hover is already using this data folder"))?;
+    file.try_lock().map_err(|_| {
+        anyhow::anyhow!(concat!(
+            "Another copy of ",
+            brand!(),
+            " is already using this data folder"
+        ))
+    })?;
     LOCKS.lock().unwrap().push(file);
     Ok(())
 }
@@ -2402,5 +2422,18 @@ mod control_table {
             .map(|arm| arm.ops.join(" "))
             .collect();
         assert_eq!(readers, ["smoke_ready", "ack", "hide", "run"]);
+    }
+}
+
+#[cfg(test)]
+mod brand_tests {
+    use super::window_title;
+
+    #[test]
+    fn window_titles_take_the_brand() {
+        assert_eq!(window_title("Hover", None), "Hover");
+        assert_eq!(window_title("Hover", Some("widget")), "Hover widget");
+        assert_eq!(window_title("Sohi", None), "Sohi");
+        assert_eq!(window_title("Sohi", Some("confirm")), "Sohi confirm");
     }
 }

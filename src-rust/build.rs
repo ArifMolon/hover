@@ -1,4 +1,11 @@
 fn main() {
+    // The pack's product name, set by scripts/build-macos-app.sh.
+    println!("cargo:rerun-if-env-changed=HOVER_BRAND");
+    let brand = std::env::var("HOVER_BRAND")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Hover".into());
+    println!("cargo:rustc-env=BRAND={brand}");
     #[cfg(feature = "desktop")]
     tauri_build::build();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {

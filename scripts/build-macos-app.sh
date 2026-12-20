@@ -57,6 +57,8 @@ export CARGO_TARGET_DIR="${REFLEX_TARGET:-$stage/target}"
 mkdir -p "$CARGO_TARGET_DIR"
 CARGO_TARGET_DIR="$(cd "$CARGO_TARGET_DIR" && pwd -P)"
 export MACOSX_DEPLOYMENT_TARGET=14.0
+# The name Rust shows. Always set, so a value from the shell never reaches a build.
+export HOVER_BRAND="$name"
 # The stripping tool in a portable Rust toolchain resolves LLVM from this directory.
 sysroot="$(rustc --print sysroot)"
 if [[ -f "$sysroot/lib/libLLVM.dylib" ]]; then
