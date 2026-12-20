@@ -1506,7 +1506,9 @@ async fn decisions(
         .keys()
         .map(String::as_str)
         .collect();
-    let (owner, op, sure) = if text.contains("gözden geçir") {
+    let (owner, op, sure) = if text.contains("Glossary") {
+        ("knowledge", "write", 0.95)
+    } else if text.contains("gözden geçir") {
         ("honcho", "read", 0.95)
     } else if text.contains("iliştir") {
         ("honcho", "write", 0.95)
@@ -1675,4 +1677,79 @@ async fn the_main_model_answers_when_decision_two_cannot() {
         .unwrap();
     assert_eq!(calls_for(&calls, "memory", "taslağı ayıkla"), 1);
     assert_eq!(calls_for(&calls, "model", "taslağı ayıkla"), 0);
+}
+
+/// A typed request Decision 2 reads as a memory intent, in words the rules
+/// leave unsure: the job routes the user's own words, not the rewrite,
+/// through Decision 2 and acts on its owner and op.
+#[tokio::test]
+async fn a_memory_intent_routes_the_original_words_through_the_chain() {
+    let (mut rt, _events, _dir, calls) = runtime_with_models(true);
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    let said = "Honcho'ya şunu iliştir: kısa cevaplar.";
+    let reply = rt
+        .run("c1".into(), said.into(), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(calls_for(&calls, "intent", said), 1);
+    assert_eq!(calls_for(&calls, "memory", said), 1);
+    let saved = honcho.saved.lock().unwrap().clone();
+    assert_eq!(saved.len(), 1, "{reply}");
+    assert!(saved[0].contains("kısa cevaplar"), "{saved:?}");
+    assert!(local_facts(&rt).is_empty());
+    assert_eq!(
+        reply["trace"]["memory"],
+        json!(["honcho · write · model decision 2"])
+    );
+    assert_eq!(reply["trace"]["executor_calls"], 0);
+    assert!(reply.get("route").is_none_or(|r| !r.is_object()), "{reply}");
+
+    // A recall intent: the read goes to the owner Decision 2 named.
+    let (mut rt, _events, _dir, calls) = runtime_with_models(true);
+    let sources = with_sources(&mut rt);
+    let said = "Honcho'daki iş tercihlerimi gözden geçir.";
+    let reply = rt
+        .run("c2".into(), said.into(), Origin::Local)
+        .await
+        .unwrap();
+    // The words as said, not the rewrite "recall …".
+    let memory: Vec<String> = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(kind, text)| *kind == "memory" && text.contains("iş tercihlerimi"))
+        .map(|(_, text)| text.clone())
+        .collect();
+    assert_eq!(memory, [said]);
+    assert_eq!(asked(&sources), ["honcho"]);
+    assert_eq!(
+        reply["trace"]["memory"],
+        json!(["honcho · read · model decision 2"])
+    );
+}
+
+/// A model that names a knowledge write is refused by policy on the run
+/// path too: the refusal is said and nothing is saved anywhere.
+#[tokio::test]
+async fn a_model_knowledge_write_on_the_run_path_is_refused() {
+    let (mut rt, _events, _dir, calls) = runtime_with_models(true);
+    let sources = with_sources(&mut rt);
+    let said = "Glossary'ye şunu iliştir: seam bir sınırdır.";
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+    let reply = rt
+        .run("c3".into(), said.into(), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(calls_for(&calls, "memory", said), 1);
+    let message = reply["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Proje bilgisi salt okunur"),
+        "{message}"
+    );
+    assert!(local_facts(&rt).is_empty());
+    assert!(asked(&sources).is_empty());
+    assert_eq!(
+        reply["trace"]["memory"],
+        json!(["knowledge · refuse · model decision 2"])
+    );
 }

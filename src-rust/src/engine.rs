@@ -293,6 +293,8 @@ struct Run<'a> {
     workflow_steps: Vec<WorkflowStep>,
     workflow_uncertain: bool,
     workflow_parent: Option<String>,
+    /// The user's own words, when Decision 2 read them as a memory request.
+    memory_words: Option<String>,
 }
 impl Drop for Run<'_> {
     fn drop(&mut self) {
@@ -2049,6 +2051,10 @@ impl Runtime {
             workflow_steps: Vec::new(),
             workflow_uncertain: false,
             workflow_parent: None,
+            memory_words: understood
+                .as_ref()
+                .filter(|u| matches!(u.intent.as_str(), "remember_fact" | "recall_fact"))
+                .map(|_| said.to_owned()),
         };
         let ctx = Session {
             http: &self.http,
@@ -2629,6 +2635,17 @@ impl Run<'_> {
         if self.origin == Origin::Mcp {
             ensure!(c.p.screen, "Desktop access is off for connected clients");
             ensure!(memory_call(goal).is_none(), "Memory is local only");
+        }
+        // Words Decision 2 read as memory and the rules are unsure of: the
+        // router decides on the user's words, not the rewrite.
+        if let Some(said) = self.memory_words.as_deref() {
+            let last = crate::memory::last_result(&self.planning.prior_turns);
+            if let Some(mut found) = engine.route_unsure(said, c, last).await? {
+                if let Some(found) = found.as_object_mut() {
+                    found.remove("route");
+                }
+                return Ok(found);
+            }
         }
         match memory_call(goal) {
             Some(MemoryCall::Read(route, rule)) => {

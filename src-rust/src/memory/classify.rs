@@ -214,3 +214,36 @@ impl Classifier for Chain<'_> {
         None
     }
 }
+
+impl crate::engine::Runtime {
+    /// The run path's words that Decision 2 read as a memory request. When
+    /// the rules are unsure of them, Decision 2 and then the main model
+    /// decide; a read or a write is carried out and a refusal is said.
+    /// `None` leaves the request to the run path as before: words the rules
+    /// decide, not memory, or a forget (forgets still go the old way).
+    pub(crate) async fn route_unsure(
+        &self,
+        said: &str,
+        session: &Session<'_>,
+        last: Option<&str>,
+    ) -> anyhow::Result<Option<serde_json::Value>> {
+        use super::route::{decide, rules, Verdict};
+        let ctx = Context::default();
+        if !matches!(rules(said, &ctx), Verdict::Unsure) {
+            return Ok(None);
+        }
+        let chain = Chain::models(session);
+        let Some((route, by)) = decide(said, &ctx, &chain).await else {
+            return Ok(None);
+        };
+        match route.op {
+            Op::Read => self.read_memory(Some(&route), by, said).await.map(Some),
+            Op::Write => self.write_memory(&route, by, said, last).await.map(Some),
+            Op::Refuse => {
+                trace::memory(&format!("{} · refuse · {}", route.owner.name(), by.note()));
+                Ok(Some(serde_json::json!({"message":route.refusal})))
+            }
+            Op::Delete => Ok(None),
+        }
+    }
+}
