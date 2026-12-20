@@ -5,3 +5,4 @@
 - Bootstrapped the OKF v0.3 `docs/knowledge/` bundle covering architecture overview, brand packs, execution providers, tool catalogue and sources, memory sources, and checks/workflow, grounded in the code on `main`.
 - Added `architecture/taught-flows.md` for the Record feature (branch `feat/taught-flows`).
 - Merged taught flows to `main`; added `guides/teach-sohi-a-flow.md` (user guide Sohi reads to explain Record) and `operations/adding-ops-and-voice-tools.md` (checklist from the taught-flows retro).
+- Rewrote `architecture/memory-sources.md` for the memory router (tickets 01-08): router and actor, owners, Honcho read-write (1 s save plus 0.7 s check, forget by id), notes `Append` into the vault's `Sohi` folder, local fallback, read-then-save (row 60), forget card, refusals, `memory_route` event and trace note.

@@ -23,6 +23,7 @@ Decision 2 is optional. It needs a Google AI Studio API key (`GOOGLE_API_KEY`). 
 | Verify | After the last step, when the clicked control is still on screen | Same as target | 10 s | The step is reported as unverified |
 | Route with screen | A request that depends on what is visible | The request and the window | 2.2 s | The main model works from the captured window |
 | Rank | Ordering research or shopping results that were already verified locally | The candidates | 1.8 s | The local order is kept |
+| Memory | A memory request the local rules leave unsure; in voice after the voice tool's own hint | The request text, as two choice questions: owner and op | 2.2 s | Voice: the request keeps the tool hint or reads every source. Run path: the main model decides |
 
 ## The five checks before a click
 
