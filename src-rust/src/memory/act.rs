@@ -130,9 +130,10 @@ fn maybe_landed(error: &anyhow::Error) -> bool {
 }
 
 /// Matches each source may put on the card, so the card stays inside its
-/// detail limit (lines are cut to `LINE_CHARS`).
+/// 2000-character detail limit: two sources' six lines of `LINE_CHARS`,
+/// their names and the summary lines come to under 1950.
 const PER_SOURCE: usize = 6;
-const LINE_CHARS: usize = 160;
+const LINE_CHARS: usize = 140;
 
 /// The result "remember this" keeps: the last chat turn's reply, if that
 /// turn was an answer. A studio or desktop status line is not a result.
@@ -410,24 +411,18 @@ impl Runtime {
             };
             return Ok(json!({"message":message,"matches":[],"deleted":0,"route":shown_route}));
         }
-        let mut lines: Vec<String> = matches
+        // What is not listed comes first, so no limit can cut it off.
+        let mut lines: Vec<String> = unlisted
             .iter()
-            .map(|(name, hit)| {
-                format!(
-                    "{}: {}",
-                    source_name(name, tr),
-                    cut(&hit.body.replace('\n', " "), LINE_CHARS)
-                )
+            .map(|(name, more)| {
+                let name = source_name(name, tr);
+                if tr {
+                    format!("{name}: {more} kayıt daha, listede yok; silinmeyecek")
+                } else {
+                    format!("{name}: {more} more, not listed; they stay")
+                }
             })
             .collect();
-        lines.extend(unlisted.iter().map(|(name, more)| {
-            let name = source_name(name, tr);
-            if tr {
-                format!("{name}: {more} kayıt daha, listede yok; silinmeyecek")
-            } else {
-                format!("{name}: {more} more, not listed; they stay")
-            }
-        }));
         lines.extend(unsearched.iter().map(|name| {
             let name = source_name(name, tr);
             if tr {
@@ -435,6 +430,13 @@ impl Runtime {
             } else {
                 format!("{name}: could not be searched")
             }
+        }));
+        lines.extend(matches.iter().map(|(name, hit)| {
+            format!(
+                "{}: {}",
+                source_name(name, tr),
+                cut(&hit.body.replace('\n', " "), LINE_CHARS)
+            )
         }));
         let n = matches.len();
         let label = match (tr, n) {

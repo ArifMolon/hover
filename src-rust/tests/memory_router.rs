@@ -2722,6 +2722,49 @@ async fn forget_lists_what_fits_and_says_the_rest_stay() {
     assert_eq!(local_facts(&rt).len(), 3);
 }
 
+/// R07 review L3: six long matches from each source and one more each
+/// still fit the card's 2000-character detail limit: the summary lines
+/// come first, and every match line ends where its own cut ends, not where
+/// the card's limit falls.
+#[tokio::test]
+async fn a_full_card_of_long_matches_fits_its_limit() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    let long = |n: usize| -> &'static str {
+        let text = format!(
+            "Old API key number {n} {}",
+            "was kept in the shared vault for the team ".repeat(8)
+        );
+        Box::leak(text.into_boxed_str())
+    };
+    for n in 1..=7 {
+        rt.store.save(long(n), &[]).unwrap();
+    }
+    let ids = ["c_1", "c_2", "c_3", "c_4", "c_5", "c_6", "c_7"];
+    let remote: Vec<(&'static str, &'static str)> = ids
+        .iter()
+        .enumerate()
+        .map(|(n, id)| (*id, long(n + 11)))
+        .collect();
+    honcho_shelf(&mut rt, &remote);
+    let said = "Forget the fact about the old API key.";
+    let (_, card) = spoken(&rt, "save_memory", json!({ "fact": said }), false).await;
+    let card = card.unwrap();
+    assert!(card.chars().count() <= 2000, "{}", card.chars().count());
+    let lines: Vec<&str> = card.lines().collect();
+    assert_eq!(
+        lines[..2],
+        [
+            "This device: 1 more, not listed; they stay",
+            "Honcho: 1 more, not listed; they stay",
+        ],
+        "{card}"
+    );
+    assert_eq!(lines.len(), 14, "{card}");
+    for line in &lines[2..] {
+        assert!(line.ends_with('…'), "{line}");
+    }
+}
+
 /// Row 60's search words leave out the save phrase: "Honcho" and
 /// "kaydet" are not what the knowledge is searched for.
 #[test]
