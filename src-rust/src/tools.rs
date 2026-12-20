@@ -368,6 +368,21 @@ pub const CATALOGUE: &[Tool] = &[
         mcp: None,
     },
     Tool {
+        name: "run_taught_flow",
+        display: shows("Run taught flow", "play"),
+        irreversible: false,
+        voice: Some(Voice {
+            reach: Reach::Native,
+            description: "Run a flow the user taught by recording it. flow is the saved flow's exact name; inputs is a JSON object with the values the flow asks for. Steps that cannot be undone ask the user first.",
+            params: &[need("flow", Kind::Text), may("inputs", Kind::Text)],
+            run: taught,
+            summary: Summary::Raw,
+            listed: Some(Listing { rank: 5, clause: "to run a taught flow" }),
+            realtime: Realtime::NONE,
+        }),
+        mcp: None,
+    },
+    Tool {
         name: "generate_image",
         display: shows("Generate image", "image-square"),
         irreversible: false,
@@ -936,6 +951,12 @@ fn pause<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
 fn save<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
     Box::pin(rt.memory(true, r.input))
 }
+fn taught<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
+    Box::pin(async move {
+        let flow = r.args["flow"].as_str().unwrap_or_default();
+        crate::taught_flow_live::run_named(rt, flow, r.args["inputs"].as_str()).await
+    })
+}
 fn recall<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
     Box::pin(async move { rt.recall_memory(r.input, r.args["source"].as_str()).await })
 }
@@ -1289,6 +1310,7 @@ mod tests {
                 ("recall_memory", Reach::Voice, Summary::Spoken),
                 ("save_memory", Reach::Voice, Summary::Spoken),
                 ("pause_or_stop_agent", Reach::Voice, Summary::Spoken),
+                ("run_taught_flow", Reach::Native, Summary::Raw),
                 ("generate_image", Reach::Native, Summary::Raw),
                 ("control_app_ui", Reach::Native, Summary::Raw),
                 ("control_studio", Reach::Native, Summary::Raw),

@@ -254,6 +254,27 @@ pub async fn run(rt: &Runtime, data: &Value) -> Result<Value> {
     Ok(json!(run_taught_flow(&flow, &inputs, &deps).await?))
 }
 
+/// The `run_taught_flow` tool: a flow by its exact saved name, inputs as a
+/// JSON object in text. An unknown name lists the saved ones, never guesses.
+pub async fn run_named(rt: &Runtime, name: &str, inputs: Option<&str>) -> Result<Value> {
+    let flows = rt.store.list_taught_flows()?;
+    let Some(flow) = flows
+        .iter()
+        .find(|f| f.name.trim().eq_ignore_ascii_case(name.trim()) || f.id == name)
+    else {
+        let names: Vec<&str> = flows.iter().map(|f| f.name.as_str()).collect();
+        return Ok(
+            json!({"done": false, "message": "No taught flow has that name.", "saved": names}),
+        );
+    };
+    let inputs: Value = match inputs.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(text) => serde_json::from_str(text).context("inputs must be a JSON object")?,
+        None => json!({}),
+    };
+    ensure!(inputs.is_object(), "inputs must be a JSON object");
+    run(rt, &json!({"id": flow.id, "inputs": inputs})).await
+}
+
 /// Asks on the runtime's confirmation card.
 struct Card<'a>(&'a Runtime);
 impl Approve for Card<'_> {
