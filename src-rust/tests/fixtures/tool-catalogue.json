@@ -152,11 +152,19 @@
       "type": "function"
     },
     {
-      "description": "Save a short non-sensitive fact when explicitly asked.",
+      "description": "Save a short non-sensitive fact when explicitly asked. Put the words to keep in fact, not \"this\" or \"that\". Set kind as a hint: preference for how the user likes things done, note for something the user wants written down as a note, fact for anything else; words that name a place are routed there.",
       "name": "save_memory",
       "parameters": {
         "properties": {
           "fact": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "preference",
+              "note",
+              "fact"
+            ],
             "type": "string"
           }
         },
@@ -281,7 +289,7 @@
       "tool_type": "client"
     },
     {
-      "description": "Save a short non-sensitive fact when explicitly asked.",
+      "description": "Save a short non-sensitive fact when explicitly asked. Put the words to keep in fact, not \"this\" or \"that\". Set kind as a hint: preference for how the user likes things done, note for something the user wants written down as a note, fact for anything else; words that name a place are routed there.",
       "expects_response": true,
       "name": "save_memory",
       "parameter_mode": "strict",
@@ -291,6 +299,14 @@
           "fact": {
             "maxLength": 1600,
             "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "preference",
+              "note",
+              "fact"
+            ],
             "type": "string"
           }
         },
@@ -399,11 +415,19 @@
     },
     {
       "behavior": "BLOCKING",
-      "description": "Save a short non-sensitive fact when explicitly asked.",
+      "description": "Save a short non-sensitive fact when explicitly asked. Put the words to keep in fact, not \"this\" or \"that\". Set kind as a hint: preference for how the user likes things done, note for something the user wants written down as a note, fact for anything else; words that name a place are routed there.",
       "name": "save_memory",
       "parameters": {
         "properties": {
           "fact": {
+            "type": "STRING"
+          },
+          "kind": {
+            "enum": [
+              "preference",
+              "note",
+              "fact"
+            ],
             "type": "STRING"
           }
         },
@@ -917,6 +941,14 @@
         "additionalProperties": false,
         "properties": {
           "fact": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "preference",
+              "note",
+              "fact"
+            ],
             "type": "string"
           }
         },

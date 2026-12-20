@@ -164,6 +164,8 @@ impl Sources {
     /// forget card). A source that is off, fails or is slow keeps its error;
     /// a guarded hit is masked, not dropped, so a fact holding a secret can
     /// still be found and removed.
+    // The forget card (ticket 07) is its first caller.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn search_each(
         &self,
         local: &Local<'_>,
