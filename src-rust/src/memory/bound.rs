@@ -258,8 +258,22 @@ impl<T: Default + Send + Sync + 'static> Index<T> {
     }
 }
 
+/// Clears `busy` however a build ends, a panic included, so the next
+/// reader can start another.
+struct Release<'a, T>(&'a Mutex<State<T>>);
+impl<T> Drop for Release<'_, T> {
+    fn drop(&mut self) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.busy = false;
+    }
+}
+
 impl<T> Inner<T> {
     fn refresh(&self) {
+        let _release = Release(&self.state);
         let found = scan(&self.config, self.limits);
         if found.partial {
             eprintln!("Memory folder scan stopped at its time limit");
@@ -268,7 +282,6 @@ impl<T> Inner<T> {
         let mut state = self.state.lock().unwrap();
         state.value = value;
         state.built = Some(Instant::now());
-        state.busy = false;
     }
 }
 
@@ -413,6 +426,26 @@ mod tests {
         assert!(found
             .bundles
             .contains(&root.join("app-wt/feature/docs/knowledge")));
+    }
+
+    #[test]
+    fn a_build_that_panics_does_not_stop_later_builds() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static BUILDS: AtomicUsize = AtomicUsize::new(0);
+        let build = |_: &Found| {
+            assert!(
+                BUILDS.fetch_add(1, Ordering::SeqCst) > 0,
+                "first build fails"
+            );
+            7_usize
+        };
+        let index = Index::new(Config::default(), Limits::default(), build);
+        let start = Instant::now();
+        while *index.current() != 7 {
+            assert!(start.elapsed() < Duration::from_secs(5), "never rebuilt");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(BUILDS.load(Ordering::SeqCst), 2);
     }
 
     #[test]
