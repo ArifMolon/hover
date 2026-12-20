@@ -40,3 +40,9 @@ Domain language for Sohi. Architecture vocabulary (module, interface, seam, adap
 **aktivite**: Öğretilen akışın tek bir uygulama içinde kalan, adı ve amacı olan parçası (ör. "Gmail: X kişisinden gelen mailleri oku"). _Avoid_: adım (tek tıklama için ayrı), task.
 
 **kayıt oturumu**: Record tuşuyla başlayan, duraklatılıp sürdürülebilen ve bitince bir öğretilen akışa dönüşen gösterim. _Avoid_: screen recording (video kastedilmiyorsa).
+
+**mekanik aktivite**: Model çağırmadan, kaydedilen kontrolleri accessibility rolü ve başlığıyla bulup tekrar oynatılan aktivite. _Avoid_: makro.
+
+**karar aktivitesi**: İçeriğe bakıp seçim yapan, tek ve dar bir model çağrısıyla tanımlı çıktılarını üreten aktivite. _Avoid_: AI adımı.
+
+**stale**: Kontrolü artık bulunamadığı için yeniden öğretilmesi gereken aktivitenin durumu; akış o aktivitede durur. _Avoid_: bozuk.
