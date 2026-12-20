@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
 pub mod bound;
+pub mod honcho;
 mod local;
 pub mod okf;
 pub(crate) use local::Local;
@@ -58,7 +59,7 @@ pub trait MemorySource: Send + Sync {
 /// The sources that are on besides the local store, which is always read.
 ///
 /// `Runtime::new` builds this with `for_dir`: the app's data folder adds
-/// project knowledge, any other folder nothing. A customer package or admin
+/// project knowledge and Honcho, any other folder nothing. A customer package or admin
 /// setting will pick the sources there later.
 #[derive(Default)]
 pub struct Sources {
@@ -69,15 +70,20 @@ pub struct Sources {
 
 impl Sources {
     /// The app's own data folder reads project knowledge under the folders
-    /// bound in its `memory-sources.json`. Any other folder (a test's) binds
-    /// none, and an isolated profile has no default folders.
+    /// bound in its `memory-sources.json`, and the Honcho it names. Any other
+    /// folder (a test's) binds none, and an isolated profile has no default
+    /// folders and no default Honcho.
     pub(crate) fn for_dir(dir: &Path) -> Self {
         let mut sources = Self::default();
         if dir == settings::data_dir() {
             if let Some(home) = dirs::home_dir() {
                 let defaults = settings::isolated_dir().is_none();
                 let config = bound::Config::load(dir, &home, defaults);
+                let honcho = config.honcho.clone();
                 sources.outside.push(Arc::new(okf::Knowledge::new(config)));
+                if let Some(honcho) = honcho {
+                    sources.outside.push(Arc::new(honcho::Honcho::new(honcho)));
+                }
             }
         }
         sources
