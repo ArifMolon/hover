@@ -87,4 +87,17 @@ mod tests {
         }
         assert!(lead_pattern("Hover").find("Sohi, stop").is_none());
     }
+
+    #[test]
+    fn a_brand_with_regex_characters_is_read_literally() {
+        let odd = lead_pattern("S.o+hi");
+        assert_eq!(
+            odd.find("Hey S.o+hi, stop").map(|m| m.end()),
+            Some("Hey S.o+hi, ".len())
+        );
+        assert_eq!(
+            odd.find("Hey Sxoohi, stop").map(|m| m.end()),
+            Some("Hey ".len())
+        );
+    }
 }
