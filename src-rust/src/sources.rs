@@ -25,7 +25,10 @@ pub struct SourceTool {
     pub description: String,
     /// A JSON Schema object with flat properties of type string, integer,
     /// number or boolean. `enum`, `maxLength`, `minimum` and `maximum` are
-    /// checked; `required` lists the fields a call must give.
+    /// checked; `required` lists the fields a call must give. A property
+    /// with `"x-id": true` holds an id or selector the source made: the
+    /// private-input check skips it, because a UUID can look like a card
+    /// number. The adapter checks its characters itself.
     pub schema: Value,
     /// Its action cannot be undone, so every call asks for approval first.
     pub irreversible: bool,
@@ -43,6 +46,12 @@ pub trait Source: Send + Sync {
     /// The application's name, as an approval card shows it.
     fn name(&self) -> &str;
     fn tools(&self) -> &[SourceTool];
+    /// Result keys whose values are ids the source made. Such a value is
+    /// kept as is when it is a plain id (letters, digits, `:_.-`), so a
+    /// UUID that looks like a card number is not masked.
+    fn id_keys(&self) -> &[&'static str] {
+        &[]
+    }
     /// What the approval card says for this call. Asked only for an
     /// irreversible tool, after its arguments are checked.
     fn ask(&self, tool: &str, args: &Value) -> Ask;
@@ -129,19 +138,21 @@ impl Sources {
     ) -> Result<Value> {
         let (source, tool) = self.find(name).context("Unknown local tool")?;
         check(&tool.schema, &args)?;
+        let (ids, text): (Vec<_>, Vec<_>) = args
+            .as_object()
+            .into_iter()
+            .flat_map(|obj| obj.iter())
+            .filter_map(|(key, v)| Some((key, v.as_str()?)))
+            .partition(|(key, _)| tool.schema["properties"][key.as_str()]["x-id"] == true);
         ensure!(
-            !args
-                .as_object()
-                .into_iter()
-                .flat_map(Map::values)
-                .filter_map(Value::as_str)
-                .any(|s| redactor.secret(s)),
+            !text.iter().any(|(_, s)| redactor.secret(s)),
             "Private input blocked"
         );
         if tool.irreversible {
+            let keep: Vec<&str> = ids.iter().map(|(_, s)| *s).collect();
             let mut ask = source.ask(name, &args);
-            ask.label = redactor.display(&ask.label);
-            ask.details = redactor.display(&ask.details);
+            ask.label = display_keeping(redactor, &ask.label, &keep);
+            ask.details = display_keeping(redactor, &ask.details, &keep);
             match approver.approve(&ask).await {
                 Ok(true) => {}
                 Ok(false) => {
@@ -152,7 +163,7 @@ impl Sources {
             }
         }
         let result = source.call(name, args).await?;
-        Ok(untrusted(result, redactor))
+        Ok(untrusted(result, redactor, source.id_keys()))
     }
 }
 
@@ -165,6 +176,27 @@ pub fn installed() -> &'static Sources {
     } else {
         Sources::discover
     })
+}
+
+/// Redacted text with these exact values left as they are.
+fn display_keeping(r: &Redactor, text: &str, keep: &[&str]) -> String {
+    match keep.split_first() {
+        None => r.display(text),
+        Some((&"", rest)) => display_keeping(r, text, rest),
+        Some((value, rest)) => text
+            .split(value)
+            .map(|part| display_keeping(r, part, rest))
+            .collect::<Vec<_>>()
+            .join(value),
+    }
+}
+/// An id a source made: letters, digits and `:_.-`, nothing that could
+/// carry words or instructions.
+fn plain_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 200
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || ":_.-".contains(c))
 }
 
 fn identifier(name: &str) -> bool {
@@ -222,8 +254,8 @@ fn check(schema: &Value, args: &Value) -> Result<()> {
 /// Outside text, made fit for a model: private values masked, text that
 /// gives instructions withheld, each string and the whole result capped,
 /// and marked untrusted.
-fn untrusted(mut value: Value, redactor: &Redactor) -> Value {
-    fn clean(value: &mut Value, r: &Redactor) {
+fn untrusted(mut value: Value, redactor: &Redactor, ids: &[&str]) -> Value {
+    fn clean(value: &mut Value, r: &Redactor, ids: &[&str]) {
         match value {
             Value::String(s) => {
                 let text = r.display(&short(s, TEXT_CAP));
@@ -235,14 +267,19 @@ fn untrusted(mut value: Value, redactor: &Redactor) -> Value {
             }
             Value::Object(map) => {
                 map.retain(|key, _| r.display(key) == *key && !guard::injected(key));
-                map.values_mut().for_each(|v| clean(v, r));
+                for (key, v) in map.iter_mut() {
+                    let id = ids.contains(&key.as_str()) && v.as_str().is_some_and(plain_id);
+                    if !id {
+                        clean(v, r, ids);
+                    }
+                }
             }
-            Value::Array(items) => items.iter_mut().for_each(|v| clean(v, r)),
+            Value::Array(items) => items.iter_mut().for_each(|v| clean(v, r, ids)),
             Value::Number(n) if r.secret(&n.to_string()) => *value = Value::Null,
             _ => {}
         }
     }
-    clean(&mut value, redactor);
+    clean(&mut value, redactor, ids);
     let mut cut = false;
     while value.to_string().len() > RESULT_CAP && drop_last(&mut value) {
         cut = true;
@@ -311,10 +348,17 @@ mod tests {
         fn tools(&self) -> &[SourceTool] {
             &self.tools
         }
+        fn id_keys(&self) -> &[&'static str] {
+            &["session"]
+        }
         fn ask(&self, tool: &str, args: &Value) -> Ask {
             Ask {
                 label: format!("Run {tool}"),
-                details: args.to_string(),
+                details: format!(
+                    "{} for {}",
+                    args["text"].as_str().unwrap_or_default(),
+                    args["session"].as_str().unwrap_or_default()
+                ),
             }
         }
         fn call<'a>(&'a self, tool: &'a str, args: Value) -> BoxFuture<'a, Result<Value>> {
@@ -342,6 +386,7 @@ mod tests {
             description: format!("{name} things"),
             schema: json!({"type":"object","properties":{
                 "text":{"type":"string","maxLength":40},
+                "session":{"type":"string","maxLength":200,"x-id":true},
                 "limit":{"type":"integer","minimum":1,"maximum":5},
                 "state":{"type":"string","enum":["done","working"]}
             },"required":["text"],"additionalProperties":false}),
@@ -488,12 +533,54 @@ mod tests {
         let out = untrusted(
             json!({"rows":rows,"note":"y".repeat(5000)}),
             &Redactor::default(),
+            &[],
         );
         assert!(out.to_string().len() <= RESULT_CAP + 64);
         assert_eq!(out["cut_for_length"], true);
         assert_eq!(out["note"].as_str().unwrap().len(), TEXT_CAP);
         assert!(out["rows"].as_array().unwrap().len() < 200);
-        let small = untrusted(json!(["a"]), &Redactor::default());
+        let small = untrusted(json!(["a"]), &Redactor::default(), &[]);
         assert_eq!(small, json!({"result":["a"],"untrusted":true}));
+    }
+
+    /// A real-looking session id whose digit groups match the card-number
+    /// pattern: 8, 4 and 4 digits run to 16.
+    const CARD_LIKE: &str = "orca_session_id:12345678-1234-4123-8a2f-3b7c9d1e0f42";
+
+    #[test]
+    fn an_id_that_looks_like_a_card_number_is_kept_and_text_is_not() {
+        let r = Redactor::default();
+        assert!(r.secret(CARD_LIKE), "the id must match the card pattern");
+        let answer = json!({"session":CARD_LIKE,"note":CARD_LIKE,
+            "agents":[{"session":CARD_LIKE,"title":"Card 4111 1111 1111 1111"}],
+            "nested":{"session":"has spaces 4111 1111 1111 1111"}});
+        let source = fake(vec![tool("send", true)], answer);
+        let calls = source.calls.clone();
+        let approver = yes();
+        let s = Sources::new(vec![source]);
+        let out = block(s.call(
+            "send",
+            json!({"text":"hi","session":CARD_LIKE}),
+            &r,
+            &approver,
+        ))
+        .unwrap();
+        assert_eq!(calls.lock().unwrap()[0].1["session"], CARD_LIKE);
+        assert!(approver.1.lock().unwrap()[0].details.ends_with(CARD_LIKE));
+        assert_eq!(out["session"], CARD_LIKE);
+        assert_eq!(out["agents"][0]["session"], CARD_LIKE);
+        // Only id fields are exempt: the same value elsewhere is masked,
+        // and an id field that is not a plain id is cleaned as text.
+        assert_ne!(out["note"], CARD_LIKE);
+        assert!(!out["agents"][0]["title"].as_str().unwrap().contains("4111"));
+        assert!(!out["nested"]["session"].as_str().unwrap().contains("4111"));
+        // The same value in a text field is still private input.
+        let err = block(s.call(
+            "send",
+            json!({"text":"12345678-1234-4123-8"}),
+            &r,
+            &approver,
+        ));
+        assert_eq!(err.unwrap_err().to_string(), "Private input blocked");
     }
 }
