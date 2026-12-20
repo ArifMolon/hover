@@ -2,6 +2,7 @@
 - Step 1 Product: done 2026-12-20 (01-product.md, grill.md; grill session ~/.grill-with-ui/sessions/Users-mimr-Projects-Repos-hover/20261220-061734)
 - Step 2 Architecture: done 2026-12-20 (spec: .scratch/myra-tenant/spec.md)
 - Step 3 Program Design: done 2026-12-20 (03-program-design.md)
+- Auth decisions: grill-auth.md (a1 A, a2 A, a3 A, a4 B)
 - Step 4 Slices: done 2026-12-20 (tickets: .scratch/myra-tenant/issues/01..10)
 ## Slices
 - [ ] 01 tracer bullet: Myra pack builds, own data folder, tenant settings from a fixture admin, status row
@@ -11,11 +12,12 @@
 - [ ] 05 Kommo work with a card per change (blocked by 02)
 - [ ] 06 WhatsApp modes A and B (blocked by 02)
 - [ ] 07 WhatsApp mode C list grant + daily cap (blocked by 06)
-- [ ] 08 Semroi admin v1 (waits on a3)
-- [ ] 09 panel consultant MCP grant, myra-panel (waits on a4)
+- [ ] 08 Semroi admin v1: Worker in Arif's Cloudflare account, new private repo semroi-admin, admin.semroi.com (a3 A; repo creation and deploy need Arif's go at build time)
+- [ ] 09 panel consultant MCP grant: owned by the Lead Journey session (a4 B); not built here
 - [ ] 10 pilot metric script
 ## Waits on Arif
-- Auth/production questions a1-a4 (panel MCP login, allow list, admin hosting, consultant grant): http://127.0.0.1:62280/ (session ~/.grill-with-ui/sessions/Users-mimr-Projects-Repos-hover/20261220-064035)
+- Access app "Myra MCP" changes (a1 allow loopback clients, a2 one-time PIN + consultants and Gülcan on the allow list): Arif applies them (production, Myra's Cloudflare account) before ticket 03's live sign-in.
+- Consultant MCP grant: Lead Journey session (a4 B, sent 2026-12-20).
 - Written consent from Erdem hoca and a model contract in Myra's name before real patient text reaches the model (q11 B); KVKK expert before going live to all.
 - Who at the clinic is on a Mac (pilot users).
 ## Assumptions
