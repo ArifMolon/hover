@@ -9,9 +9,11 @@ Sohi is Semroi's AI agent, built on a fork of promptadvisers/hover (Tauri 2 + Ru
 - `GLOSSARY.md`: domain language. Use its terms.
 - `docs/knowledge/index.md`: OKF v0.3 project knowledge bundle (architecture, seams, packs, workflow). Read before editing core modules; update when structure or contracts change.
 - `docs/lessons/index.md`: OKF v0.3 lessons bundle (`type: Lesson`). Read before debugging or touching guarded seams; add a lesson when a non-obvious failure bites.
+- `CODING_STANDARDS.md`: judgement rules for review (remote retries, fail-closed fallbacks).
 
 ## Checks (run all before you say done)
 - `scripts/check.sh [log]`: build, npm tests, UI audit, fmt, clippy, cargo tests (also with `HOVER_BRAND=Sohi`, and under a fresh `HOME` with a canary MCP server). Exit 0 means all passed; the log ends with one `EXIT` line per command.
+- `git config core.hooksPath .githooks` once per clone: the pre-commit hook runs `cargo fmt --check` on staged Rust files.
 - `npm run check:claims` when README or docs claims change.
 - `bash ~/Projects/arf-harness/scripts/okf-validate.sh docs/knowledge` and `docs/lessons` when either bundle changes.
 

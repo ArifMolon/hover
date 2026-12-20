@@ -9,6 +9,10 @@ case $log in /*) ;; *) log="$PWD/$log" ;; esac
 cd "$(dirname "$0")/.." || exit 1
 : > "$log"
 failed=0
+# Each cargo stage compiles the tree as it is then, so an edit mid-run makes
+# the log describe two versions (docs/lessons/check-run-sees-later-edits.md).
+tree() { { git rev-parse HEAD; git status --porcelain; git diff HEAD; } | shasum; }
+started=$(tree)
 run() {
   echo "== $*" >> "$log"
   "$@" >> "$log" 2>&1
@@ -43,5 +47,9 @@ if [ -e "$marker" ]; then
   failed=1
 fi
 rm -rf "$fake_home"
+if [ "$(tree)" != "$started" ]; then
+  echo "EXIT 1 : tree changed during run; run again on a still tree" >> "$log"
+  failed=1
+fi
 grep '^EXIT' "$log"
 exit "$failed"
