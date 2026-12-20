@@ -634,16 +634,13 @@ fn in_app(frame: &Frame, app: &str) -> bool {
     !app.trim().is_empty() && clean(&frame.window.app) == clean(app)
 }
 
-/// The frame is the right place for the step: the activity's app, and the
-/// recorded window when the target names one.
-fn in_context(frame: &Frame, app: &str, target: &StepTarget) -> bool {
+/// The frame is the right place for the step: the activity's app. The
+/// recorded window title is not compared: tab, mail and document titles
+/// change between recording and replay, and a mismatch would mark the
+/// activity stale for good. The control itself is still found by role and
+/// title on a fresh frame.
+fn in_context(frame: &Frame, app: &str, _target: &StepTarget) -> bool {
     in_app(frame, app)
-        && (target.window_title.trim().is_empty()
-            || frame
-                .window
-                .title
-                .trim()
-                .eq_ignore_ascii_case(target.window_title.trim()))
 }
 
 impl UiRunner for DriverUi<'_> {
@@ -680,7 +677,7 @@ impl UiRunner for DriverUi<'_> {
     fn perform<'a>(
         &'a self,
         ticket: u64,
-        control: Option<&'a LocatedControl>,
+        _control: Option<&'a LocatedControl>,
         step: &'a RecordedStep,
         rendered_text: Option<&'a str>,
     ) -> BoxFuture<'a, Result<()>> {
@@ -692,13 +689,9 @@ impl UiRunner for DriverUi<'_> {
                 return Ok(());
             }
             // Read the window again: the control is found on a fresh frame.
+            // The run checked the app just before; the control must still be
+            // there on this frame (`locate` below), whatever the title says.
             let frame = self.device.observe(false)?;
-            if let Some(found) = control {
-                ensure!(
-                    found.window_title == frame.window.title,
-                    "The window changed before the step ran"
-                );
-            }
             let window = || Target {
                 id: "window".into(),
                 role: "system".into(),
@@ -926,7 +919,7 @@ mod tests {
     }
 
     #[test]
-    fn replay_needs_the_activitys_app_and_window() {
+    fn replay_needs_the_activitys_app_not_its_window_title() {
         let mut f = Frame::default();
         f.window.app = "Mail".into();
         f.window.title = "Inbox - Gmail".into();
@@ -935,10 +928,9 @@ mod tests {
         assert!(in_context(&f, "Mail.app", &t));
         assert!(!in_context(&f, "Safari", &t));
         assert!(!in_context(&f, "", &t));
-        t.window_title = "inbox - gmail".into();
-        assert!(in_context(&f, "Mail", &t));
+        // A changed window title is not a different place.
         t.window_title = "Compose".into();
-        assert!(!in_context(&f, "Mail", &t));
+        assert!(in_context(&f, "Mail", &t));
     }
 
     #[test]

@@ -409,6 +409,12 @@ fn asks_first(step: &RecordedStep) -> Option<&'static str> {
         if last.eq_ignore_ascii_case("return") || last.eq_ignore_ascii_case("enter") {
             return Some("Return usually submits");
         }
+        let cmd = keys
+            .split('+')
+            .any(|k| k.trim().eq_ignore_ascii_case("cmd"));
+        if cmd && (last.eq_ignore_ascii_case("w") || last.eq_ignore_ascii_case("q")) {
+            return Some("it closes a window, tab or app");
+        }
     }
     None
 }
@@ -494,6 +500,15 @@ async fn run_mechanical(
             ));
         }
 
+        // A click can open another app or a dialog: check before every step
+        // that sends input, not only at the start.
+        if idx > 0
+            && !matches!(step.action, StepAction::FocusApp { .. })
+            && !deps.ui.focus_app(&activity.app).await?
+        {
+            return Ok(wrong_app(trace));
+        }
+
         let mut located = match find(deps, activity, idx, step).await? {
             Ok(found) => found,
             Err(reason) => return stale(trace, reason),
@@ -572,14 +587,17 @@ mod tests {
         found: bool,
         /// False: another app is in front, so `focus_app` cannot get there.
         front: bool,
+        /// Some(n): only the first n `focus_app` calls find the app in front.
+        focus_budget: Option<usize>,
         /// The apps `focus_app` was asked for.
         focuses: Arc<Mutex<Vec<String>>>,
         calls: Arc<Mutex<Vec<String>>>,
     }
     impl UiRunner for FakeUi {
         fn focus_app<'a>(&'a self, app: &'a str) -> BoxFuture<'a, Result<bool>> {
-            self.focuses.lock().unwrap().push(app.to_owned());
-            let ok = self.front;
+            let mut focuses = self.focuses.lock().unwrap();
+            focuses.push(app.to_owned());
+            let ok = self.front && self.focus_budget.is_none_or(|n| focuses.len() <= n);
             Box::pin(async move { Ok(ok) })
         }
         fn find_control<'a>(
@@ -753,6 +771,7 @@ mod tests {
             ui: &FakeUi {
                 found: false,
                 front: true,
+                focus_budget: None,
                 focuses: Default::default(),
                 calls: ui_calls.clone(),
             },
@@ -796,6 +815,7 @@ mod tests {
             ui: &FakeUi {
                 found: true,
                 front: true,
+                focus_budget: None,
                 focuses: Default::default(),
                 calls: ui_calls.clone(),
             },
@@ -913,6 +933,7 @@ mod tests {
             ui: &FakeUi {
                 found: true,
                 front: true,
+                focus_budget: None,
                 focuses: Default::default(),
                 calls: ui_calls.clone(),
             },
@@ -1065,6 +1086,7 @@ mod tests {
         FakeUi {
             found: true,
             front,
+            focus_budget: None,
             focuses: Default::default(),
             calls: calls.clone(),
         }
@@ -1387,5 +1409,64 @@ mod tests {
             panic!("{outcome:?}")
         };
         assert_eq!(outputs["tool"].len(), 1, "only declared fields are kept");
+    }
+
+    #[tokio::test]
+    async fn losing_the_app_mid_activity_sends_no_more_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let calls = Arc::new(Mutex::new(vec![]));
+        let save = RecordedStep {
+            target: StepTarget::default(),
+            action: StepAction::Shortcut {
+                keys: "Cmd+S".into(),
+            },
+            irreversible: false,
+            note: String::new(),
+        };
+        store
+            .save_activity(&activity(
+                "a",
+                ActivityKind::Mechanical,
+                vec![click("Filter", false), save],
+            ))
+            .unwrap();
+        let mut fake = ui(true, &calls);
+        // In front at the activity start (step 1), gone before step 2.
+        fake.focus_budget = Some(1);
+        let outcome = run_with(
+            &store,
+            &one_step_flow(&["a"]),
+            &fake,
+            &FakeTools {
+                calls: Arc::new(Mutex::new(vec![])),
+            },
+            &FakeDecider,
+            &FakeApprover(true),
+            &Redactor::default(),
+        )
+        .await;
+        assert!(
+            matches!(outcome, RunOutcome::NeedsRecovery { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(calls.lock().unwrap().len(), 1, "only the click was sent");
+        assert_eq!(
+            store.activity("a").unwrap().unwrap().status,
+            ActivityStatus::Active
+        );
+    }
+
+    #[test]
+    fn closing_shortcuts_ask_first() {
+        let step = |keys: &str| RecordedStep {
+            target: StepTarget::default(),
+            action: StepAction::Shortcut { keys: keys.into() },
+            irreversible: false,
+            note: String::new(),
+        };
+        assert!(asks_first(&step("Cmd+W")).is_some());
+        assert!(asks_first(&step("Cmd+Q")).is_some());
+        assert!(asks_first(&step("Cmd+C")).is_none());
     }
 }
