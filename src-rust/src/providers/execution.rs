@@ -271,8 +271,55 @@ mod tests {
             .all(|v| of(*v).on_device() == (*v == Vessel::Local)));
     }
 
+    /// What the interface did per choice before it read these facts from
+    /// the snapshot. A change here changes what the interface shows.
+    #[test]
+    fn every_choice_publishes_its_pinned_facts() {
+        let pinned = [
+            ("gemini", "gemini", "api", true, false),
+            ("carbon", "gemini", "api", true, false),
+            ("codex", "codex", "account", false, true),
+            ("claude", "claude", "account", false, false),
+            ("anthropic", "claude", "api", true, true),
+            ("openai", "codex", "api", true, true),
+            ("local", "local", "loopback", false, true),
+            ("compatible", "compatible", "endpoint", false, true),
+        ];
+        let facts: Vec<_> = published()
+            .iter()
+            .map(|p| {
+                (
+                    p["id"].as_str().unwrap().to_owned(),
+                    p["family"].as_str().unwrap().to_owned(),
+                    p["billing"].as_str().unwrap().to_owned(),
+                    p["needs_key"].as_bool().unwrap(),
+                    p["lists_models"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        let pinned: Vec<_> = pinned
+            .iter()
+            .map(|&(id, family, billing, key, lists)| {
+                (id.into(), family.into(), billing.into(), key, lists)
+            })
+            .collect::<Vec<(String, String, String, bool, bool)>>();
+        assert_eq!(facts, pinned);
+    }
+
+    /// The interface tests and the audit mock read this file.
+    #[test]
+    fn the_interface_fixture_matches_the_published_list() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../scripts/fixtures/providers.json"
+        );
+        let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(fixture, Value::Array(published()));
+    }
+
+    /// A provider that says it lists models has a listing of its own.
     #[tokio::test]
-    async fn published_facts_match_each_provider() {
+    async fn listing_support_matches_the_model_call() {
         let http = Client::new();
         let k = Keys::default();
         // Ports nothing listens on, so a listing fails without leaving.
@@ -281,28 +328,15 @@ mod tests {
             compatible_url: "https://127.0.0.1:9/v1".into(),
             ..Default::default()
         };
-        let list = published();
-        assert_eq!(list.len(), choices().count());
-        for entry in list {
-            let v: Vessel = serde_json::from_value(entry["id"].clone()).unwrap();
+        // Codex lists through its command line tool, which a test must not
+        // start.
+        for v in choices().filter(|v| *v != Vessel::Codex) {
             let provider = of(v);
-            assert_eq!(entry["family"], provider.family());
-            assert_eq!(entry["billing"], provider.billing());
-            assert_eq!(entry["billing"] == "loopback", provider.on_device());
-            assert_eq!(
-                entry["needs_key"],
-                provider.billing() == "api" && provider.credential().is_some()
-            );
-            assert_eq!(entry["lists_models"], provider.lists_models());
-            // Codex lists through its command line tool, which a test
-            // must not start.
-            if v != Vessel::Codex {
-                let native = match provider.models(&http, &k, &p, false).await {
-                    Err(e) => e.to_string() == "This provider uses its own model list",
-                    Ok(_) => false,
-                };
-                assert_eq!(provider.lists_models(), !native, "{}", v.choice());
-            }
+            let native = match provider.models(&http, &k, &p, false).await {
+                Err(e) => e.to_string() == "This provider uses its own model list",
+                Ok(_) => false,
+            };
+            assert_eq!(provider.lists_models(), !native, "{}", v.choice());
         }
     }
 
