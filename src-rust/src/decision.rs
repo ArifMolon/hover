@@ -187,6 +187,52 @@ pub fn intent_answer(v: &Value) -> Result<(String, f64, bool, Usage)> {
     Ok((intent, confidence, plan, usage(v)?))
 }
 
+/// Where a memory request belongs, and what it asks, for the memory router
+/// when its rules are unsure. Purpose `memory`. It only classifies: the
+/// router's policy still decides what may be done.
+pub const MEMORY_OWNERS: [(&str, &str); 5] = [
+    ("local", "What the assistant itself did or stored: its past actions and sessions, saved workflows, or a fact the user asked it to keep."),
+    ("knowledge", "A software project's recorded knowledge: its decisions, conventions, glossary, lessons, bundles or status."),
+    ("notes", "The user's own notes in Obsidian: notes, drafts, research, meeting notes, a vault."),
+    ("honcho", "What the user's assistants learned about the user: preferences, habits, people and ongoing work, or Honcho by name."),
+    ("none", "Not a request about stored memory: a task, a question about files, code, the screen or the world, or conversation."),
+];
+pub const MEMORY_OPS: [(&str, &str); 3] = [
+    (
+        "read",
+        "Find, look up, list, review or answer from what is stored.",
+    ),
+    ("write", "Store, save, note or record something new."),
+    (
+        "delete",
+        "Forget, delete, clear or remove something stored.",
+    ),
+];
+
+pub fn memory_request(said: &str) -> Value {
+    let criteria = |list: &[(&str, &str)]| -> serde_json::Map<String, Value> {
+        list.iter()
+            .map(|(key, text)| ((*key).to_owned(), json!(text)))
+            .collect()
+    };
+    json!({"model":MODEL,"input":said,"questions":{
+        "owner":{"type":"choice","instructions":"Which memory does this request to the assistant ask about? Choose none when it is not a request about stored memory.","criteria":criteria(&MEMORY_OWNERS)},
+        "op":{"type":"choice","instructions":"What does the request ask the assistant to do with that memory?","criteria":criteria(&MEMORY_OPS)}
+    }})
+}
+
+/// The owner and op chosen, each with its confidence, and usage.
+pub fn memory_answer(v: &Value) -> Result<((String, f64), (String, f64), Usage)> {
+    let owner = choice(&v["answers"]["owner"])?;
+    let op = choice(&v["answers"]["op"])?;
+    ensure!(
+        MEMORY_OWNERS.iter().any(|(key, _)| *key == owner.0)
+            && MEMORY_OPS.iter().any(|(key, _)| *key == op.0),
+        "Unknown memory answer"
+    );
+    Ok((owner, op, usage(v)?))
+}
+
 pub fn routing(goal: &str) -> Value {
     routing_with_context(goal, &PlanningContext::default())
 }

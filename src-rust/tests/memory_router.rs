@@ -1442,3 +1442,237 @@ async fn eval_safety_rows_hold_when_the_classifier_lies() {
         }
     }
 }
+
+// --- Decision 2 and the main model, as local mock services ---
+
+use reflexdesk::settings::{Protocol, Vessel};
+use std::sync::OnceLock;
+
+/// What the mock services were asked: ("intent" | "memory" | "model", text).
+type Calls = Arc<Mutex<Vec<(&'static str, String)>>>;
+
+/// A choice answer whose winner has `confidence`.
+fn choice(keys: &[&str], winner: &str, confidence: f64) -> Value {
+    let rest = (1.0 - confidence) / (keys.len() - 1) as f64;
+    let probabilities: serde_json::Map<String, Value> = keys
+        .iter()
+        .map(|k| {
+            let p = if *k == winner { confidence } else { rest };
+            ((*k).to_owned(), json!(p))
+        })
+        .collect();
+    json!({"type":"choice","choice":winner,"confidence":confidence,"probabilities":probabilities})
+}
+
+/// Decision 2: the intent of a run, and the memory purpose's owner and op,
+/// both from marker words in the request.
+async fn decisions(
+    axum::extract::State(calls): axum::extract::State<Calls>,
+    axum::Json(body): axum::Json<Value>,
+) -> axum::Json<Value> {
+    let text = body["input"].as_str().unwrap_or_default().to_owned();
+    let usage = json!({"total_input_tokens":12,"total_output_tokens":0});
+    let questions = &body["questions"];
+    if questions["intent"].is_object() {
+        calls.lock().unwrap().push(("intent", text.clone()));
+        let keys: Vec<&str> = questions["intent"]["criteria"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let intent = if text.contains("iliştir") {
+            "remember_fact"
+        } else if text.contains("gözden geçir") {
+            "recall_fact"
+        } else {
+            "conversation"
+        };
+        return axum::Json(json!({"answers":{
+            "intent":choice(&keys, intent, 0.95),
+            "needs_frontier_plan":{"type":"noul","noul":0.1,"confidence":0.9}
+        },"usage":usage}));
+    }
+    calls.lock().unwrap().push(("memory", text.clone()));
+    let owners: Vec<&str> = questions["owner"]["criteria"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let ops: Vec<&str> = questions["op"]["criteria"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let (owner, op, sure) = if text.contains("gözden geçir") {
+        ("honcho", "read", 0.95)
+    } else if text.contains("iliştir") {
+        ("honcho", "write", 0.95)
+    } else if text.contains("ayıkla") {
+        ("none", "read", 0.9)
+    } else {
+        ("local", "delete", 0.4)
+    };
+    axum::Json(json!({"answers":{
+        "owner":choice(&owners, owner, sure),
+        "op":choice(&ops, op, 0.9)
+    },"usage":usage}))
+}
+
+/// The main model: a JSON owner and op, from marker words in its prompt.
+async fn main_model(
+    axum::extract::State(calls): axum::extract::State<Calls>,
+    axum::Json(body): axum::Json<Value>,
+) -> axum::Json<Value> {
+    let prompt = body["messages"].to_string();
+    calls.lock().unwrap().push(("model", prompt.clone()));
+    let content = if prompt.contains("temizle") || prompt.contains("gözden geçir") {
+        "```json\n{\"owner\":\"honcho\",\"op\":\"read\"}\n```"
+    } else {
+        "{\"owner\":\"none\",\"op\":\"read\"}"
+    };
+    axum::Json(
+        json!({"choices":[{"message":{"role":"assistant","content":content},"finish_reason":"stop"}]}),
+    )
+}
+
+/// The two mock services, shared by this file's tests: the Decision 2 base
+/// is process-wide.
+fn services() -> (Calls, String) {
+    static SHARED: OnceLock<(Calls, String)> = OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            let calls: Calls = Default::default();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+            let app = axum::Router::new()
+                .route("/decisions", axum::routing::post(decisions))
+                .route("/v1/chat/completions", axum::routing::post(main_model))
+                .with_state(calls.clone());
+            std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async move {
+                        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                        axum::serve(listener, app).await.unwrap();
+                    })
+            });
+            reflexdesk::decision::set_loopback_base(&base).unwrap();
+            std::env::set_var("GOOGLE_API_KEY", "fixture-google-key-0000");
+            (calls, base)
+        })
+        .clone()
+}
+
+/// A runtime whose Decision 2 and main model are the mock services.
+fn runtime_with_models(reflex: bool) -> (Runtime, Events, tempfile::TempDir, Calls) {
+    let (calls, base) = services();
+    let prefs = Prefs {
+        vessel: Vessel::Local,
+        local_url: format!("{base}/v1"),
+        local_model: "fixture".into(),
+        local_protocol: Protocol::Chat,
+        reflex,
+        ..Default::default()
+    };
+    let (mut rt, events, dir) = runtime_with(prefs);
+    let keys = Keys::load(false);
+    assert!(keys.present("google"));
+    *rt.keys.get_mut().unwrap() = keys;
+    (rt, events, dir, calls)
+}
+fn calls_for(calls: &Calls, kind: &str, marker: &str) -> usize {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(k, text)| *k == kind && text.contains(marker))
+        .count()
+}
+
+/// A spoken question the rules leave unsure, with no source from the voice
+/// model: Decision 2 names the owner once, the main model is not asked, and
+/// the route says a model decided.
+#[tokio::test]
+async fn an_unsure_spoken_read_is_decided_by_decision_two() {
+    let (mut rt, events, _dir, calls) = runtime_with_models(true);
+    let sources = with_sources(&mut rt);
+    let said = "Honcho'daki tercihlerimi gözden geçir.";
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+    reflexdesk::tools::client_tool(&rt, "recall_memory", json!({"query":said}))
+        .await
+        .unwrap();
+    assert_eq!(asked(&sources), ["honcho"]);
+    let route = &events_named(&events, "memory_route")[0];
+    assert_eq!(
+        (&route["by"], &route["name"]),
+        (&json!("model"), &json!("decision 2"))
+    );
+    assert_eq!(calls_for(&calls, "memory", "tercihlerimi gözden"), 1);
+    assert_eq!(calls_for(&calls, "model", "tercihlerimi gözden"), 0);
+
+    // The voice model's own source answers first, and costs no model call.
+    let (mut rt, events, _dir, calls) = runtime_with_models(true);
+    let sources = with_sources(&mut rt);
+    let said = "Obsidian'daki ödev notlarını gözden geçir.";
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+    let args = json!({"query":said,"source":"notes"});
+    reflexdesk::tools::client_tool(&rt, "recall_memory", args)
+        .await
+        .unwrap();
+    assert_eq!(asked(&sources), ["notes"]);
+    assert_eq!(
+        events_named(&events, "memory_route")[0]["name"],
+        "tool hint"
+    );
+    assert_eq!(calls_for(&calls, "memory", "ödev notlarını"), 0);
+}
+
+/// Decision 2 off, or not sure: the main model answers in JSON. Decision 2
+/// sure it is not memory: the main model is not asked.
+#[tokio::test]
+async fn the_main_model_answers_when_decision_two_cannot() {
+    // Off in Connections: only the main model is asked.
+    let (mut rt, events, _dir, calls) = runtime_with_models(false);
+    let sources = with_sources(&mut rt);
+    let said = "Honcho'daki hobi tercihlerimi gözden geçir.";
+    reflexdesk::tools::client_tool(&rt, "recall_memory", json!({"query":said}))
+        .await
+        .unwrap();
+    assert_eq!(asked(&sources), ["honcho"]);
+    assert_eq!(
+        events_named(&events, "memory_route")[0]["name"],
+        "main model"
+    );
+    assert_eq!(calls_for(&calls, "memory", "hobi tercihlerimi"), 0);
+    assert_eq!(calls_for(&calls, "model", "hobi tercihlerimi"), 1);
+
+    // On, but not sure: the main model is asked after it.
+    let (mut rt, events, _dir, calls) = runtime_with_models(true);
+    let sources = with_sources(&mut rt);
+    let said = "Honcho'daki eski adresimi temizle.";
+    reflexdesk::tools::client_tool(&rt, "recall_memory", json!({"query":said}))
+        .await
+        .unwrap();
+    assert_eq!(asked(&sources), ["honcho"]);
+    assert_eq!(
+        events_named(&events, "memory_route")[0]["name"],
+        "main model"
+    );
+    assert_eq!(calls_for(&calls, "memory", "eski adresimi"), 1);
+    assert_eq!(calls_for(&calls, "model", "eski adresimi"), 1);
+
+    // Sure it is not memory: the chain ends there.
+    let (rt, _events, _dir, calls) = runtime_with_models(true);
+    let said = "Obsidian'daki taslağı ayıkla.";
+    reflexdesk::tools::client_tool(&rt, "recall_memory", json!({"query":said}))
+        .await
+        .unwrap();
+    assert_eq!(calls_for(&calls, "memory", "taslağı ayıkla"), 1);
+    assert_eq!(calls_for(&calls, "model", "taslağı ayıkla"), 0);
+}
