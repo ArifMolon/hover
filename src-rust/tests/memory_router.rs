@@ -372,7 +372,7 @@ async fn a_knowledge_question_with_no_project_asks_which_project() {
     let never = Mock::default();
     let said = "Hangi servis hangi bundle'a bağlı?";
     let two = vec!["örnek-app".to_owned(), "Proje A".to_owned()];
-    let one = vec!["örnek-app".to_owned()];
+    let one = ["örnek-app".to_owned()];
     for (projects, need) in [
         (&two[..], Some(Need::Project)),
         (&[][..], Some(Need::Project)),
