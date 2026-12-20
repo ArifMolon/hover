@@ -8,7 +8,10 @@ use reflexdesk::{
     settings::{Keys, Prefs},
 };
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 fn runtime() -> (Runtime, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
@@ -72,6 +75,7 @@ struct Fake {
     access: Access,
     facts: Vec<(&'static str, &'static str)>,
     down: bool,
+    slow: bool,
     calls: Mutex<Vec<String>>,
 }
 impl Fake {
@@ -85,6 +89,7 @@ impl Fake {
             access,
             facts: facts.to_vec(),
             down: false,
+            slow: false,
             calls: Default::default(),
         })
     }
@@ -106,6 +111,9 @@ impl MemorySource for Fake {
     async fn recall(&self, query: &str) -> Result<Vec<Hit>> {
         self.called(format!("recall {query}"));
         ensure!(!self.down, "offline");
+        if self.slow {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
         Ok(self
             .facts
             .iter()
@@ -114,12 +122,13 @@ impl MemorySource for Fake {
                 body: (*body).into(),
                 at: "2026-12-01T00:00:00Z".into(),
                 score: 900.0,
+                read_only: false,
             })
             .collect())
     }
     async fn save(&self, text: &str) -> Result<Value> {
         self.called(format!("save {text}"));
-        Ok(json!("new"))
+        Ok(json!(self.facts.first().map_or("new", |(id, _)| *id)))
     }
     async fn forget(&self, id: &Value) -> Result<bool> {
         self.called(format!("forget {id}"));
@@ -172,6 +181,7 @@ async fn outside_hits_are_guarded_and_a_dead_source_does_not_hide_the_rest() {
         access: Access::ReadOnly,
         facts: vec![],
         down: true,
+        slow: false,
         calls: Default::default(),
     });
     rt.sources.add(dead).unwrap();
@@ -257,4 +267,107 @@ async fn forget_goes_to_the_source_that_owns_the_id() {
     assert_eq!(team.calls(), [r#"forget "nope""#, r#"forget "x:1""#]);
     rt.forget_memory(&json!(1)).await.unwrap();
     assert!(rt.store.recall("", &[]).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_slow_source_is_skipped_within_the_limit() {
+    let (mut rt, _dir) = runtime();
+    rt.memory(true, "local fact").await.unwrap();
+    let slow = Arc::new(Fake {
+        name: "slow",
+        access: Access::ReadOnly,
+        facts: vec![("a", "late note")],
+        down: false,
+        slow: true,
+        calls: Default::default(),
+    });
+    rt.sources.add(slow).unwrap();
+    let start = Instant::now();
+    let reply = rt.memory(false, "").await.unwrap();
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(bodies(&reply), ["local fact"]);
+}
+
+#[tokio::test]
+async fn an_outside_id_must_be_plain_and_short() {
+    let (mut rt, _dir) = runtime();
+    let long = "x".repeat(201);
+    let long: &'static str = Box::leak(long.into_boxed_str());
+    let notes = Fake::new(
+        "notes",
+        Access::ReadOnly,
+        &[
+            ("", "empty id"),
+            ("a b", "space in id"),
+            ("a\"><img", "markup in id"),
+            (long, "long id"),
+            ("shop/decisions/pay-1.md", "plain id"),
+        ],
+    );
+    rt.sources.add(notes).unwrap();
+    let reply = rt.memory(false, "").await.unwrap();
+    assert_eq!(bodies(&reply), ["plain id"]);
+    assert_eq!(reply["matches"][0]["id"], "notes:shop/decisions/pay-1.md");
+
+    // A source that saves under a bad id is refused, not stored by name.
+    let (mut rt, _dir) = runtime();
+    rt.sources
+        .add(Fake::new("team", Access::ReadWrite, &[("a b", "")]))
+        .unwrap();
+    rt.sources.write_to("team").unwrap();
+    assert!(rt.memory(true, "shared fact").await.is_err());
+}
+
+#[tokio::test]
+async fn outside_hits_are_cut_and_say_when_they_cannot_be_forgotten() {
+    let (mut rt, _dir) = runtime();
+    rt.memory(true, "local fact").await.unwrap();
+    let long: &'static str = Box::leak("word ".repeat(400).into_boxed_str());
+    rt.sources
+        .add(Fake::new("notes", Access::ReadOnly, &[("a", long)]))
+        .unwrap();
+    rt.sources
+        .add(Fake::new("team", Access::ReadWrite, &[("b", "team fact")]))
+        .unwrap();
+    let reply = rt.memory(false, "").await.unwrap();
+    let hits = reply["matches"].as_array().unwrap();
+    assert_eq!(hits[0].get("read_only"), None);
+    assert_eq!(hits[1]["read_only"], true);
+    assert_eq!(hits[2].get("read_only"), None);
+    let cut = hits[1]["body"].as_str().unwrap();
+    assert!(cut.chars().count() <= 1201 && cut.ends_with('…'), "{cut}");
+}
+
+#[tokio::test]
+async fn recall_with_a_source_asks_only_that_source() {
+    let (mut rt, _dir) = runtime();
+    rt.memory(true, "local fact").await.unwrap();
+    let notes = Fake::new("notes", Access::ReadOnly, &[("a", "note")]);
+    let team = Fake::new("team", Access::ReadWrite, &[("b", "team fact")]);
+    rt.sources.add(notes.clone()).unwrap();
+    rt.sources.add(team.clone()).unwrap();
+
+    let reply = rt.recall_memory("", Some("notes")).await.unwrap();
+    assert_eq!(bodies(&reply), ["note"]);
+    assert_eq!(notes.calls(), ["recall "]);
+    assert!(team.calls().is_empty());
+
+    let reply = rt.recall_memory("", Some("local")).await.unwrap();
+    assert_eq!(bodies(&reply), ["local fact"]);
+    assert_eq!(notes.calls().len(), 1);
+
+    let error = rt.recall_memory("", Some("nowhere")).await.unwrap_err();
+    assert_eq!(error.to_string(), "This memory source is not on");
+    let all = rt.recall_memory("", None).await.unwrap();
+    assert_eq!(bodies(&all), ["local fact", "note", "team fact"]);
+    // The refusal checks run before a named source is asked.
+    assert!(rt
+        .recall_memory("password=fixture-placeholder", Some("team"))
+        .await
+        .is_err());
+    assert_eq!(team.calls(), ["recall "]);
 }

@@ -3,7 +3,7 @@
 //! description and body.
 use super::{
     bound::{Config, Found, Index, Limits},
-    Access, Hit, MemorySource,
+    cut, Access, Hit, MemorySource,
 };
 use anyhow::{bail, Result};
 use async_trait::async_trait;
@@ -110,6 +110,7 @@ fn search(docs: &[Doc], query: &str) -> Vec<Hit> {
             body: cut(&describe(doc, &terms), BODY_CHARS),
             at: doc.at.clone(),
             score: (head * 100 + body) as f64,
+            read_only: false,
         })
         .collect()
 }
@@ -134,13 +135,6 @@ fn describe(doc: &Doc, terms: &[String]) -> String {
         text += &format!("\n{}", cut(snippet, 300));
     }
     text
-}
-
-pub(super) fn cut(text: &str, chars: usize) -> String {
-    match text.char_indices().nth(chars) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
-    }
 }
 
 fn load(found: &Found) -> Docs {

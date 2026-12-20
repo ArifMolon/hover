@@ -1644,6 +1644,13 @@ impl Runtime {
         Ok(value)
     }
     pub async fn memory(&self, save: bool, q: &str) -> Result<Value> {
+        self.memory_in(save, q, None).await
+    }
+    /// Recall from the named memory source, or from all of them.
+    pub async fn recall_memory(&self, q: &str, source: Option<&str>) -> Result<Value> {
+        self.memory_in(false, q, source).await
+    }
+    async fn memory_in(&self, save: bool, q: &str, source: Option<&str>) -> Result<Value> {
         let k = self.secrets();
         let p = self.preferences();
         ensure!(
@@ -1654,7 +1661,7 @@ impl Runtime {
         if save {
             Ok(json!({"id":self.sources.save(&local, q).await?,"saved":true}))
         } else {
-            Ok(json!({"matches":self.sources.recall(&local, &k.redactor, q).await?}))
+            Ok(json!({"matches":self.sources.recall(&local, &k.redactor, q, source).await?}))
         }
     }
     pub async fn inspect(&self, q: &str) -> Result<Value> {
