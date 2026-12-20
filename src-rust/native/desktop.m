@@ -2393,3 +2393,274 @@ bool rd_window_action(int pid, uint32_t wid, int action, uint32_t targetDisplay)
         return ok;
     }
 }
+
+// --- Read-only teaching recorder (separate from rd_listen / DesktopDriver) ---
+static os_unfair_lock recLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableArray *recQueue = nil;
+static CFMachPortRef recTap = NULL;
+static _Atomic bool recRunning = false;
+static _Atomic bool recStopRequested = false;
+// Paused: the tap callback returns before it reads anything from the screen.
+static _Atomic bool recPaused = false;
+
+static void recPush(NSDictionary *entry) {
+    if (!entry) return;
+    os_unfair_lock_lock(&recLock);
+    if (!recQueue) recQueue = [NSMutableArray array];
+    if (recQueue.count < 512) [recQueue addObject:entry];
+    os_unfair_lock_unlock(&recLock);
+}
+
+static bool recIsPassword(AXUIElementRef el) {
+    if (!el) return false;
+    NSString *role = validText(attribute(el, @"AXRole"));
+    NSString *subrole = validText(attribute(el, @"AXSubrole"));
+    return [role isEqual:@"AXSecureTextField"] || [subrole isEqual:@"AXSecureTextField"];
+}
+
+static NSString *recShortcutName(CGEventRef event, int64_t code) {
+    CGEventFlags flags = CGEventGetFlags(event);
+    bool cmd = (flags & kCGEventFlagMaskCommand) != 0;
+    bool ctrl = (flags & kCGEventFlagMaskControl) != 0;
+    if (!cmd && !ctrl) return nil;
+    bool shift = (flags & kCGEventFlagMaskShift) != 0;
+    bool alt = (flags & kCGEventFlagMaskAlternate) != 0;
+    UniChar chars[8];
+    UniCharCount len = 0;
+    CGEventKeyboardGetUnicodeString(event, 8, &len, chars);
+    NSString *key = nil;
+    if (len > 0 && chars[0] >= 0x20 && chars[0] < 0x7f) {
+        key = [[NSString stringWithCharacters:chars length:1] uppercaseString];
+    } else if (code == 36) {
+        key = @"Return";
+    } else if (code == 48) {
+        key = @"Tab";
+    } else if (code == 49) {
+        key = @"Space";
+    } else if (code == 53) {
+        key = @"Escape";
+    } else {
+        key = [NSString stringWithFormat:@"Key%lld", code];
+    }
+    NSMutableArray *parts = [NSMutableArray array];
+    if (cmd) [parts addObject:@"Cmd"];
+    if (ctrl) [parts addObject:@"Ctrl"];
+    if (alt) [parts addObject:@"Alt"];
+    if (shift) [parts addObject:@"Shift"];
+    [parts addObject:key];
+    return [parts componentsJoinedByString:@"+"];
+}
+
+static void recCaptureElement(AXUIElementRef el, NSString *kind, NSString *shortcut, bool hasPt, CGPoint pt) {
+    @autoreleasepool {
+        NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+        pid_t selfPid = getpid();
+        pid_t owner = front ? front.processIdentifier : -1;
+        if (el) {
+            pid_t axPid = -1;
+            if (AXUIElementGetPid(el, &axPid) == kAXErrorSuccess && axPid > 0) owner = axPid;
+        }
+        if (owner == selfPid) return;
+
+        NSString *appName = front.localizedName ?: @"";
+        NSString *bundleId = front.bundleIdentifier ?: @"";
+        if (owner > 0 && (!front || front.processIdentifier != owner)) {
+            NSRunningApplication *appObj = [NSRunningApplication runningApplicationWithProcessIdentifier:owner];
+            if (appObj) {
+                appName = appObj.localizedName ?: appName;
+                bundleId = appObj.bundleIdentifier ?: bundleId;
+            }
+        }
+
+        AXUIElementRef window = nil;
+        // A hung app must not stall the tap thread for the default 6 s.
+        if (el) AXUIElementSetMessagingTimeout(el, 0.08);
+        if (el) {
+            id w = attribute(el, @"AXWindow");
+            if (w && CFGetTypeID((__bridge CFTypeRef)w) == AXUIElementGetTypeID()) {
+                window = (__bridge AXUIElementRef)w;
+                AXUIElementSetMessagingTimeout(window, 0.08);
+            }
+        }
+        bool isPrivate = window ? browserWindowIsPrivate(window) : false;
+        bool isPwd = recIsPassword(el);
+        uint64_t nowMs = (uint64_t)(CFAbsoluteTimeGetCurrent() * 1000.0);
+
+        if (isPrivate || isPwd) {
+            recPush(@{
+                @"at_ms": @(nowMs),
+                @"kind": kind,
+                @"app_name": appName,
+                @"bundle_id": bundleId,
+                @"window_title": @"",
+                @"role": @"",
+                @"title": @"",
+                @"identifier": @"",
+                @"is_password": @(isPwd),
+                @"is_private_window": @(isPrivate)
+            });
+            return;
+        }
+
+        NSString *winTitle = window ? (validText(attribute(window, @"AXTitle")) ?: @"") : @"";
+        NSString *role = el ? (validText(attribute(el, @"AXRole")) ?: @"") : @"";
+        NSString *title = el ? (validText(attribute(el, @"AXTitle")) ?: validText(attribute(el, @"AXDescription")) ?: @"") : @"";
+        NSString *ident = el ? (validText(attribute(el, @"AXIdentifier")) ?: @"") : @"";
+        NSMutableDictionary *entry = [@{
+            @"at_ms": @(nowMs),
+            @"kind": kind,
+            @"app_name": appName,
+            @"bundle_id": bundleId,
+            @"window_title": winTitle,
+            @"role": role,
+            @"title": title,
+            @"identifier": ident,
+            @"is_password": @NO,
+            @"is_private_window": @NO
+        } mutableCopy];
+        if (hasPt) {
+            entry[@"x"] = @(pt.x);
+            entry[@"y"] = @(pt.y);
+        }
+        if (shortcut) {
+            entry[@"shortcut"] = shortcut;
+        }
+        if ([kind isEqual:@"text_commit"] && el) {
+            id rawVal = attribute(el, @"AXValue");
+            // A document or terminal buffer is not a typed value: over 64 KB it is dropped.
+            if ([rawVal isKindOfClass:[NSString class]] && ((NSString *)rawVal).length <= 65536) {
+                entry[@"value"] = (NSString *)rawVal;
+            }
+        }
+        recPush(entry);
+    }
+}
+
+static CGEventRef recReceive(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *ctx) {
+    (void)proxy;
+    (void)ctx;
+    if (atomic_load(&recStopRequested)) return event;
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (recTap) CGEventTapEnable(recTap, true);
+        return event;
+    }
+    if (atomic_load(&recPaused)) return event;
+    if (CGEventGetIntegerValueField(event, kCGEventSourceUserData) == rdTag) return event;
+
+    if (type == kCGEventLeftMouseDown) {
+        CGPoint pt = CGEventGetLocation(event);
+        AXUIElementRef sys = AXUIElementCreateSystemWide();
+        AXUIElementRef el = NULL;
+        if (sys) {
+            AXUIElementSetMessagingTimeout(sys, 0.08);
+            AXUIElementCopyElementAtPosition(sys, pt.x, pt.y, &el);
+            CFRelease(sys);
+        }
+        recCaptureElement(el, @"click", nil, true, pt);
+        if (el) CFRelease(el);
+    } else if (type == kCGEventKeyDown) {
+        if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat)) return event;
+        int64_t code = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+        NSString *shortcut = recShortcutName(event, code);
+        bool isCommit = (code == 36 || code == 48); // Return or Tab
+        if (!shortcut && !isCommit) return event;
+
+        AXUIElementRef sys = AXUIElementCreateSystemWide();
+        AXUIElementRef el = NULL;
+        if (sys) {
+            AXUIElementSetMessagingTimeout(sys, 0.08);
+            id focused = attribute(sys, @"AXFocusedUIElement");
+            if (focused && CFGetTypeID((__bridge CFTypeRef)focused) == AXUIElementGetTypeID()) {
+                el = (AXUIElementRef)CFRetain((__bridge CFTypeRef)focused);
+                AXUIElementSetMessagingTimeout(el, 0.08);
+            }
+            CFRelease(sys);
+        }
+        if (shortcut) {
+            recCaptureElement(el, @"shortcut", shortcut, false, CGPointZero);
+        } else {
+            recCaptureElement(el, @"text_commit", nil, false, CGPointZero);
+        }
+        if (el) CFRelease(el);
+    }
+    return event;
+}
+
+bool rd_record_start(void) {
+    if (atomic_load(&recRunning)) return true;
+    // The listen-only tap needs Input Monitoring; reading controls needs Accessibility.
+    if (!CGPreflightListenEventAccess() || !AXIsProcessTrusted()) return false;
+    atomic_store(&recStopRequested, false);
+    atomic_store(&recPaused, false);
+    os_unfair_lock_lock(&recLock);
+    recQueue = [NSMutableArray array];
+    os_unfair_lock_unlock(&recLock);
+    atomic_store(&recRunning, true);
+    // The caller learns whether the tap really exists, not that a thread was queued.
+    dispatch_semaphore_t created = dispatch_semaphore_create(0);
+    __block bool tapOk = false;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            CGEventMask mask = CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventKeyDown);
+            recTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly,
+                                      mask, recReceive, NULL);
+            CFRunLoopSourceRef source = recTap ? CFMachPortCreateRunLoopSource(NULL, recTap, 0) : NULL;
+            tapOk = source != NULL;
+            dispatch_semaphore_signal(created);
+            if (source) {
+                CFRunLoopRef loop = CFRunLoopGetCurrent();
+                CFRunLoopAddSource(loop, source, kCFRunLoopCommonModes);
+                CGEventTapEnable(recTap, true);
+                // A tap the system turned off for a moment is switched on again by
+                // recReceive; only a stop request or an invalid port ends the loop.
+                while (!atomic_load(&recStopRequested) && CFMachPortIsValid(recTap)) {
+                    @autoreleasepool {
+                        SInt32 reason = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);
+                        if (reason == kCFRunLoopRunFinished || reason == kCFRunLoopRunStopped) break;
+                    }
+                }
+                CFRunLoopRemoveSource(loop, source, kCFRunLoopCommonModes);
+                CFRelease(source);
+            }
+            if (recTap) {
+                CFMachPortInvalidate(recTap);
+                CFRelease(recTap);
+                recTap = NULL;
+            }
+            atomic_store(&recRunning, false);
+        }
+    });
+    if (dispatch_semaphore_wait(created, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) != 0) {
+        // The tap thread never answered: end it if it ever starts.
+        atomic_store(&recStopRequested, true);
+        return false;
+    }
+    return tapOk;
+}
+
+void rd_record_pause(bool paused) {
+    atomic_store(&recPaused, paused);
+    if (paused) {
+        os_unfair_lock_lock(&recLock);
+        [recQueue removeAllObjects];
+        os_unfair_lock_unlock(&recLock);
+    }
+}
+
+void rd_record_stop(void) {
+    atomic_store(&recStopRequested, true);
+}
+
+bool rd_record_running(void) {
+    return atomic_load(&recRunning);
+}
+
+char *rd_record_poll(void) {
+    @autoreleasepool {
+        os_unfair_lock_lock(&recLock);
+        NSArray *items = recQueue.count ? [recQueue copy] : @[];
+        [recQueue removeAllObjects];
+        os_unfair_lock_unlock(&recLock);
+        return encoded(items);
+    }
+}
