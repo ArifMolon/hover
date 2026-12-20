@@ -1468,9 +1468,15 @@ impl Desktop {
                     )
                     .await
             }
-            // A save is routed like a spoken or typed one; a search is not.
-            "memory" if data["save"] == true => return rt.console_save(arg(&data, "query")?).await,
-            "memory" => return rt.memory(false, arg(&data, "query")?).await,
+            "memory" => {
+                // A save is routed like a spoken or typed one; a search is not.
+                let query = arg(&data, "query")?;
+                return if data["save"] == true {
+                    rt.console_save(query).await
+                } else {
+                    rt.memory(false, query).await
+                };
+            }
             "workflows" if label == "console" => return Ok(json!(rt.store.workflows()?)),
             "record" if label == "console" => return crate::taught_flow_live::record(rt, &data),
             "record_draft" if label == "console" => {

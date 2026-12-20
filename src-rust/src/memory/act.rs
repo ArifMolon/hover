@@ -82,15 +82,17 @@ fn about(payload: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether a fact names every word the forget is about. A word matches by
-/// its first five letters, so "anahtarıyla" finds "anahtarı". A semantic
-/// search answers its nearest facts whatever they say: only these go on
-/// the card.
+/// Whether a fact names every word the forget is about. A word matches a
+/// word of the fact that starts with its first five letters, so
+/// "anahtarıyla" finds "anahtarı" and "key" does not find "monkey". A
+/// semantic search answers its nearest facts whatever they say: only these
+/// go on the card.
 fn mentions(body: &str, words: &[String]) -> bool {
     let body = fold(body);
+    let said: Vec<&str> = body.split(|c: char| !c.is_alphanumeric()).collect();
     words.iter().all(|word| {
         let stem: String = word.chars().take(5).collect();
-        body.contains(&stem)
+        said.iter().any(|w| w.starts_with(&stem))
     })
 }
 
@@ -275,6 +277,8 @@ impl Runtime {
         }
         let mut matches: Vec<(String, Hit)> = Vec::new();
         let mut unsearched: Vec<String> = Vec::new();
+        // Matches past `PER_SOURCE` are not listed, so they are not deleted.
+        let mut unlisted: Vec<(String, usize)> = Vec::new();
         for (name, hits) in self
             .sources
             .search_each(&local, &k.redactor, &query, &names, &|body| {
@@ -284,12 +288,17 @@ impl Runtime {
         {
             match hits {
                 Err(_) => unsearched.push(name),
-                Ok(hits) => matches.extend(
-                    hits.into_iter()
-                        .filter(|hit| !hit.read_only)
-                        .take(PER_SOURCE)
-                        .map(|hit| (name.clone(), hit)),
-                ),
+                Ok(hits) => {
+                    let hits: Vec<Hit> = hits.into_iter().filter(|hit| !hit.read_only).collect();
+                    if hits.len() > PER_SOURCE {
+                        unlisted.push((name.clone(), hits.len() - PER_SOURCE));
+                    }
+                    matches.extend(
+                        hits.into_iter()
+                            .take(PER_SOURCE)
+                            .map(|hit| (name.clone(), hit)),
+                    );
+                }
             }
         }
         let unsearched_line = unsearched
@@ -303,6 +312,18 @@ impl Runtime {
                 }
             })
             .collect::<String>();
+        let unsearched_line = unsearched_line
+            + &unlisted
+                .iter()
+                .map(|(name, more)| {
+                    let name = source_name(name, tr);
+                    if tr {
+                        format!(" {name}: {more} kayıt daha listede yoktu, silinmedi.")
+                    } else {
+                        format!(" {name}: {more} more were not listed and stay.")
+                    }
+                })
+                .collect::<String>();
         let shown: Vec<Value> = matches
             .iter()
             .map(|(name, hit)| json!({"source":source_name(name, tr),"body":hit.body}))
@@ -326,6 +347,14 @@ impl Runtime {
                 )
             })
             .collect();
+        lines.extend(unlisted.iter().map(|(name, more)| {
+            let name = source_name(name, tr);
+            if tr {
+                format!("{name}: {more} kayıt daha, listede yok; silinmeyecek")
+            } else {
+                format!("{name}: {more} more, not listed; they stay")
+            }
+        }));
         lines.extend(unsearched.iter().map(|name| {
             let name = source_name(name, tr);
             if tr {
@@ -372,7 +401,8 @@ impl Runtime {
             ["deleted", "already gone", "could not be deleted"]
         };
         let deleted: usize = tally.iter().map(|(_, t)| t[0]).sum();
-        let whole = tally.iter().all(|(_, t)| t[2] == 0) && unsearched.is_empty();
+        let whole =
+            tally.iter().all(|(_, t)| t[2] == 0) && unsearched.is_empty() && unlisted.is_empty();
         let mut message = (if whole {
             if tr {
                 "Unuttum."

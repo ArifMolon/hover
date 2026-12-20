@@ -2325,3 +2325,41 @@ async fn jotting_opening_an_app_and_updating_a_note() {
         assert!(route.refusal.unwrap().starts_with(line), "{said}");
     }
 }
+
+/// A card lists at most six matches a source gave and says how many more
+/// stay; only listed ones are deleted. A word matches the start of a word
+/// in the fact: "key" does not find "monkey".
+#[tokio::test]
+async fn forget_lists_what_fits_and_says_the_rest_stay() {
+    let (rt, _events, _dir) = runtime_with(Prefs::default());
+    for n in 1..=8 {
+        rt.store
+            .save(&format!("Old API key number {n}"), &[])
+            .unwrap();
+    }
+    rt.store.save("The old API monkey is rapid", &[]).unwrap();
+    let said = "Forget the fact about the old API key.";
+    let (reply, card) = spoken(&rt, "save_memory", json!({ "fact": said }), true).await;
+    let card = card.unwrap();
+    assert_eq!(
+        card.matches("This device: Old API key").count(),
+        6,
+        "{card}"
+    );
+    assert!(
+        card.contains("This device: 2 more, not listed; they stay"),
+        "{card}"
+    );
+    assert!(!card.contains("monkey"), "{card}");
+    let message = reply["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Not everything was forgotten."),
+        "{message}"
+    );
+    assert!(message.contains("This device: 6 deleted."), "{message}");
+    assert!(
+        message.contains("2 more were not listed and stay"),
+        "{message}"
+    );
+    assert_eq!(local_facts(&rt).len(), 3);
+}
