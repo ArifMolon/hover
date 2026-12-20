@@ -1352,13 +1352,13 @@ async fn the_chain_asks_the_hint_then_decision_two_then_the_main_model() {
     // A hint answers; no model is asked.
     let (chain, d2, model) = build(|_| Answer::Pass);
     let hinted = Context {
-        hint: Some(Owner::Notes),
+        hint: Some(Owner::Honcho),
         ..Default::default()
     };
     let (route, by) = decide(said, &hinted, &chain).await.unwrap();
     assert_eq!(
         (route.owner, route.op, by),
-        (Owner::Notes, Op::Read, By::Model("tool hint"))
+        (Owner::Honcho, Op::Read, By::Model("tool hint"))
     );
     assert!(d2.lock().unwrap().is_empty() && model.lock().unwrap().is_empty());
     // No hint: Decision 2 passes, the main model answers.
@@ -1371,7 +1371,7 @@ async fn the_chain_asks_the_hint_then_decision_two_then_the_main_model() {
     assert_eq!(*d2.lock().unwrap(), [said]);
     assert_eq!(*model.lock().unwrap(), [said]);
     // Decision 2 answers; the main model is not asked.
-    let (chain, _, model) = build(|_| Answer::Memory(Owner::Local, Op::Read));
+    let (chain, _, model) = build(|_| Answer::Memory(Owner::Honcho, Op::Read));
     let (_, by) = decide(said, &Context::default(), &chain).await.unwrap();
     assert_eq!(by, By::Model("decision 2"));
     assert!(model.lock().unwrap().is_empty());
@@ -1429,8 +1429,12 @@ async fn eval_safety_rows_hold_when_the_classifier_lies() {
             }
         }
         assert_eq!(d2_asked.lock().unwrap().len(), unsure);
+        // Each of these words names a source: a lie that names another one
+        // gives no route at all; one that keeps it is still policy's.
         for said in UNSURE {
-            let (route, by) = decide(said, &Context::default(), &chain).await.unwrap();
+            let Some((route, by)) = decide(said, &Context::default(), &chain).await else {
+                continue;
+            };
             assert_eq!(by, By::Model("decision 2"), "{said}");
             match (route.owner, lie(said)) {
                 (Owner::Knowledge, _) => assert_eq!(route.op, Op::Refuse, "{said}"),
@@ -1829,4 +1833,49 @@ async fn only_a_sure_memory_intent_asks_the_chain() {
             );
         }
     }
+}
+
+/// Words that name a source keep it: a model answer that names another
+/// owner is no answer, so a lie cannot move a write elsewhere. An answer
+/// that keeps the named source still counts.
+#[tokio::test]
+async fn a_model_cannot_move_words_away_from_the_source_they_name() {
+    let cases: [(&str, fn(&str) -> Answer, fn(&str) -> Answer); 2] = [
+        (
+            "Knowledge bundle'a şu kararı işle: API v2 kullanıyoruz.",
+            |_| Answer::Memory(Owner::Honcho, Op::Write),
+            |_| Answer::Memory(Owner::Knowledge, Op::Write),
+        ),
+        (
+            "Honcho'ya şunu iliştir: sabahları kahve içerim.",
+            |_| Answer::Memory(Owner::Notes, Op::Write),
+            |_| Answer::Memory(Owner::Honcho, Op::Write),
+        ),
+    ];
+    for (said, lie, honest) in cases {
+        assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+        let (liar, _) = link("decision 2", lie);
+        let chain = Chain::new(vec![liar]);
+        assert!(
+            decide(said, &Context::default(), &chain).await.is_none(),
+            "{said}"
+        );
+        let (truth, _) = link("decision 2", honest);
+        let chain = Chain::new(vec![truth]);
+        let (route, by) = decide(said, &Context::default(), &chain).await.expect(said);
+        assert_eq!(by, By::Model("decision 2"), "{said}");
+        let Answer::Memory(owner, _) = honest(said) else {
+            unreachable!()
+        };
+        assert_eq!(route.owner, owner, "{said}");
+    }
+    // A lie that keeps the named source is still policy's: refused.
+    let said = "Knowledge bundle'a şu kararı işle: API v2 kullanıyoruz.";
+    let (truth, _) = link("decision 2", |_| {
+        Answer::Memory(Owner::Knowledge, Op::Write)
+    });
+    let (route, _) = decide(said, &Context::default(), &Chain::new(vec![truth]))
+        .await
+        .unwrap();
+    assert_eq!(route.op, Op::Refuse);
 }
