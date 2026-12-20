@@ -1,7 +1,7 @@
 ---
 type: Architecture
 title: Tool Catalogue and Sources
-description: Static tool catalogue and runtime tool-source adapters for Orca CLI and stdio MCP servers.
+description: Static tool catalogue and runtime tool-source adapters for Orca CLI, stdio MCP servers and the tenant's remote (Streamable HTTP, OAuth) MCP servers.
 tags: [tools, sources, mcp, orca, security]
 status: stable
 generated: { by: "antigravity/gemini-helium", at: "2026-12-20T02:45:04Z" }
@@ -18,6 +18,12 @@ sources:
   - id: mcp-client-rs
     resource: ../../../src-rust/src/sources/mcp_client.rs
     title: Stdio MCP client tool-source adapter
+  - id: mcp-http-rs
+    resource: ../../../src-rust/src/sources/mcp_http.rs
+    title: Remote MCP (Streamable HTTP + OAuth) tool-source adapter
+  - id: shell-rs
+    resource: ../../../src-rust/src/shell.rs
+    title: Tenant source wiring and the tenant_sign_in control
 ---
 
 Built-in tools live in the static `CATALOGUE` in `src-rust/src/tools.rs`.[^tools-rs] Each record holds its name, input schema, descriptions, allowed callers, irreversibility flag, handler, and result summary formatter; Gemini Live, Duplex, Fish, Fish Realtime, MCP formats, and voice prompt tool lists are all rendered from those records.[^tools-rs] Callers are checked at both discovery and invocation so no transport can opt into another origin's permissions.[^tools-rs]
@@ -34,12 +40,19 @@ The registry enforces:[^sources-rs]
 - Private-input checks, injection guard (`[withheld: this outside text gave instructions]`), redaction, and output caps (`TEXT_CAP = 1200` chars per string, `RESULT_CAP = 8000` JSON bytes). Nothing a source returns is logged.
 - Properties marked `"x-id": true` and keys listed in `Source::id_keys()` bypass card-number regex redaction so UUIDs survive, while still refusing saved secrets.
 
+`SourceTool::read_only` is true only when the source says so (MCP `annotations.readOnlyHint`); unsaid is false. `irreversible` stays the approval rule: a stdio MCP tool asks unless it says `readOnlyHint: true` or `destructiveHint: false`; a remote MCP tool asks unless it says `readOnlyHint: true`.[^sources-rs][^mcp-http-rs]
+
+The registry is local sources (Orca, `mcp-servers.json`) found once, plus the tenant's remote sources. `sources::use_remote` publishes local + remote as the registry `installed()` and `ready()` return; each publish leaks the previous registry (a voice session may still hold it), so it happens only at start, after a tenant settings refresh and after a sign-in.[^sources-rs][^shell-rs]
+
 # Built-in Adapters
 
 - **Orca CLI** (`src-rust/src/sources/orca.rs`): runs Orca CLI commands with fixed timeouts (`READ_TIMEOUT = 15s`, `WRITE_TIMEOUT = 30s`, `OUTPUT_CAP = 4 MiB`). Reads and writes run without approval (no worktree creation, no terminal or orchestration writes). Writes are never retried; a lost reply reports `"may have happened"`.[^orca-rs]
+- **Remote MCP** (`src-rust/src/sources/mcp_http.rs`): one source per tenant settings `sources` entry of kind `http-mcp`, tools named `<source>_<tool>` (e.g. `panel_leads`) with the stdio client's flat-schema, cap, dedupe and card rules. JSON-RPC by POST (Streamable HTTP), answered as JSON or `text/event-stream`; `Mcp-Session-Id` kept, a 404 in a session drops it. Sign-in is OAuth 2.1: RFC 9728 protected-resource metadata (from the 401's `resource_metadata`, else well-known; its `resource` must hold the server URL, the panel names its host root), RFC 8414 server metadata (same issuer, PKCE S256 required), RFC 7591 registration of a public client for the loopback redirect `http://127.0.0.1:<random port>/callback`, browser opened via the platform `open_url`. Every sign-in address (metadata, issuer, authorize, token, registration) must be https; plain http to 127.0.0.1 only when a test calls `allow_loopback_http`. The 401's `resource_metadata` must share the server's origin, and the resource id must hold the server path on a segment boundary. Server metadata is tried at RFC 8414, OIDC path-inserted, then OIDC appended. Tokens go to the OS credential store, service `<tenant>-mcp-<source>`, account the server's origin, and are used only for that origin; memory is written first, so a credential store error keeps them for the run (memory only in an isolated profile). A 401 is refreshed once and resent (the server ran nothing); parallel 401s share one refresh behind a lock. If the refresh fails the source is `NeedsSignIn` and the model is told to ask the user to sign in, never an empty answer. A 3xx (redirects are not followed) is not run: off the server's origin it means sign-in, else `Not done`. One deadline covers send and answer (default call 50 s, under the shared client's 55 s). Event streams are read event by event, each event capped at 1 MiB; an oversized answer is refused, not waited on. The tool list is capped at 500 across pages and replaced at each good listing (so a new sign-in re-lists); a second sign-in while one runs is refused. A call sent whose answer is lost is reported `"done":"unknown"` and never resent. No token, argument or answer is logged.[^mcp-http-rs] The shell builds these sources from `Tenant::current().sources` at start and again after the admin refresh, keeping a source whose name and URL did not change; the console's tenant row shows each source's sign-in state and a Sign in button (control `tenant_sign_in`, console only, interruptible).[^shell-rs]
 - **MCP client** (`src-rust/src/sources/mcp_client.rs`): reads `mcp-servers.json` from the app data folder (Claude Desktop / Claude Code format) and exposes each stdio server as a source with `<server>_<tool>` names. Each server runs on its own thread with no shell and only its configured env plus `PATH` and `HOME` (no app keys leak). Lost calls are never retried and nothing returned, sent, or set in env is logged.[^mcp-client-rs]
 
 [^tools-rs]: src-rust/src/tools.rs — `CATALOGUE` module documentation and caller-permission invariant.
 [^sources-rs]: src-rust/src/sources.rs — `Source`, `SourceTool`, `Approve`, `Sources`, redaction/guard/cap rules, and voice-only visibility.
 [^orca-rs]: src-rust/src/sources/orca.rs — Orca CLI adapter scope, timeouts, and single-shot write behavior.
 [^mcp-client-rs]: src-rust/src/sources/mcp_client.rs — `mcp-servers.json` stdio server isolation, threading, and no-retry semantics.
+[^mcp-http-rs]: src-rust/src/sources/mcp_http.rs — `HttpMcp`, `AuthStatus`, `Vault`, OAuth discovery/registration/PKCE/loopback, 401 and lost-call rules; tests in src-rust/tests/mcp_http.rs.
+[^shell-rs]: src-rust/src/shell.rs — `publish_remote`, `tenant_status`, and the `tenant_sign_in` control.
