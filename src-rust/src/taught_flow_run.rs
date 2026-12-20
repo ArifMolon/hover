@@ -1,4 +1,4 @@
-//! Runtime executor for taught flows (Slice 4).
+//! Runtime executor for taught flows.
 //!
 //! Enforces the grill decisions behind narrow traits so every safety invariant
 //! is testable offline:
@@ -10,6 +10,10 @@
 //! - Irreversible steps and tool bindings always ask `Approve`.
 //! - Decision activities receive only their own purpose, example, resolved
 //!   inputs, declared output schema, and optional bound tool hints.
+//!
+//! The run lock (`Interlock`) is held only while a mechanical activity sends
+//! input. It is released for every approval, because the confirmation card
+//! takes the same lock, and for tool and decision calls, which send no input.
 use crate::{
     guard::Interlock,
     sources::{Approve, Ask},
@@ -42,17 +46,25 @@ pub trait UiRunner: Send + Sync {
         &'a self,
         target: &'a StepTarget,
     ) -> BoxFuture<'a, Result<Option<LocatedControl>>>;
+    /// Send one step's input while `ticket` holds the run lock.
     fn perform<'a>(
         &'a self,
+        ticket: u64,
         control: Option<&'a LocatedControl>,
         step: &'a RecordedStep,
         rendered_text: Option<&'a str>,
     ) -> BoxFuture<'a, Result<()>>;
 }
 
-/// Runs a tool source binding (expected to go through `Sources::call` in production).
+/// Runs a tool source binding (`Sources::call` in production).
 pub trait ToolCaller: Send + Sync {
-    fn call_tool<'a>(&'a self, tool_name: &'a str, args: Value) -> BoxFuture<'a, Result<Value>>;
+    /// `approved`: the run already asked the user for this call.
+    fn call_tool<'a>(
+        &'a self,
+        tool_name: &'a str,
+        args: Value,
+        approved: bool,
+    ) -> BoxFuture<'a, Result<Value>>;
 }
 
 /// Scoped prompt payload passed to a `decision` activity (no full screen history).
@@ -120,6 +132,53 @@ pub struct RunDeps<'a> {
     pub approver: &'a dyn Approve,
 }
 
+const BUSY: &str = "Another action is already running or paused";
+const TAKEOVER: &str = "Stopped because the user took over input";
+
+/// The run lock for one mechanical activity. Dropping it finishes the ticket.
+struct Held<'a> {
+    lock: &'a Interlock,
+    ticket: Option<u64>,
+}
+impl<'a> Held<'a> {
+    fn begin(lock: &'a Interlock) -> Option<Self> {
+        lock.begin().map(|t| Self {
+            lock,
+            ticket: Some(t),
+        })
+    }
+    fn live(&self) -> Option<u64> {
+        self.ticket.filter(|t| self.lock.live(*t))
+    }
+    fn release(&mut self) {
+        if let Some(t) = self.ticket.take() {
+            self.lock.finish(t);
+        }
+    }
+    /// Take the lock again after an approval. False when another action
+    /// started in between.
+    fn retake(&mut self) -> bool {
+        self.release();
+        self.ticket = self.lock.begin();
+        self.ticket.is_some()
+    }
+}
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+fn trace_of(activity: &Activity, status: TraceStatus, detail: impl Into<String>) -> ActivityTrace {
+    ActivityTrace {
+        activity_id: activity.id.clone(),
+        name: activity.name.clone(),
+        kind: activity.kind,
+        status,
+        detail: detail.into(),
+    }
+}
+
 /// Run a saved taught flow from start to finish with strict safety checks.
 pub async fn run_taught_flow(
     flow: &TaughtFlow,
@@ -128,42 +187,15 @@ pub async fn run_taught_flow(
 ) -> Result<RunOutcome> {
     validate_flat_args(&flow.inputs, flow_inputs)?;
 
-    let ticket = match deps.interlock.begin() {
-        Some(t) => t,
-        None => {
-            return Ok(RunOutcome::Stopped {
-                flow_id: flow.id.clone(),
-                reason: "Another action is already running or paused".into(),
-                trace: Vec::new(),
-            });
-        }
-    };
-    struct TicketGuard<'a> {
-        interlock: &'a Interlock,
-        ticket: u64,
-    }
-    impl Drop for TicketGuard<'_> {
-        fn drop(&mut self) {
-            self.interlock.finish(self.ticket);
-        }
-    }
-    let _ticket_guard = TicketGuard {
-        interlock: deps.interlock,
-        ticket,
-    };
-
     let mut outputs: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     let mut trace: Vec<ActivityTrace> = Vec::new();
+    let stopped = |reason: String, trace: Vec<ActivityTrace>| RunOutcome::Stopped {
+        flow_id: flow.id.clone(),
+        reason,
+        trace,
+    };
 
     for invocation in &flow.steps {
-        if !deps.interlock.live(ticket) {
-            return Ok(RunOutcome::Stopped {
-                flow_id: flow.id.clone(),
-                reason: "Stopped because the user took over input".into(),
-                trace,
-            });
-        }
-
         let activity = deps
             .store
             .activity(&invocation.activity_id)?
@@ -174,13 +206,7 @@ pub async fn run_taught_flow(
                 .stale_reason
                 .clone()
                 .unwrap_or_else(|| "Activity is marked stale and needs re-teaching".into());
-            trace.push(ActivityTrace {
-                activity_id: activity.id.clone(),
-                name: activity.name.clone(),
-                kind: activity.kind,
-                status: TraceStatus::Stale,
-                detail: reason.clone(),
-            });
+            trace.push(trace_of(&activity, TraceStatus::Stale, reason.clone()));
             return Ok(RunOutcome::NeedsRecovery {
                 flow_id: flow.id.clone(),
                 activity_id: activity.id,
@@ -203,46 +229,44 @@ pub async fn run_taught_flow(
                     ),
                 };
                 if !deps.approver.approve(&ask).await? {
-                    trace.push(ActivityTrace {
-                        activity_id: activity.id.clone(),
-                        name: activity.name.clone(),
-                        kind: activity.kind,
-                        status: TraceStatus::Stopped,
-                        detail: "User declined irreversible tool call".into(),
-                    });
-                    return Ok(RunOutcome::Stopped {
-                        flow_id: flow.id.clone(),
-                        reason: format!("Declined '{}'", binding.tool_name),
-                        trace,
-                    });
+                    trace.push(trace_of(
+                        &activity,
+                        TraceStatus::Stopped,
+                        "User declined irreversible tool call",
+                    ));
+                    return Ok(stopped(format!("Declined '{}'", binding.tool_name), trace));
                 }
             }
-            let result = deps.tools.call_tool(&binding.tool_name, tool_args).await?;
-            let out_map = result.as_object().cloned().unwrap_or_default();
-            outputs.insert(activity.id.clone(), out_map);
-            trace.push(ActivityTrace {
-                activity_id: activity.id.clone(),
-                name: activity.name.clone(),
-                kind: activity.kind,
-                status: TraceStatus::Completed,
-                detail: format!("Executed tool '{}'", binding.tool_name),
-            });
+            let result = deps
+                .tools
+                .call_tool(&binding.tool_name, tool_args, binding.irreversible)
+                .await?;
+            if result["declined"] == true {
+                trace.push(trace_of(
+                    &activity,
+                    TraceStatus::Stopped,
+                    "User declined the tool call",
+                ));
+                return Ok(stopped(format!("Declined '{}'", binding.tool_name), trace));
+            }
+            outputs.insert(
+                activity.id.clone(),
+                result.as_object().cloned().unwrap_or_default(),
+            );
+            trace.push(trace_of(
+                &activity,
+                TraceStatus::Completed,
+                format!("Executed tool '{}'", binding.tool_name),
+            ));
             continue;
         }
 
         match activity.kind {
             ActivityKind::Mechanical => {
-                if let Some(recovery) = run_mechanical(
-                    &flow.id,
-                    ticket,
-                    &activity,
-                    &resolved_args,
-                    deps,
-                    &mut trace,
-                )
-                .await?
+                if let Some(end) =
+                    run_mechanical(&flow.id, &activity, &resolved_args, deps, &mut trace).await?
                 {
-                    return Ok(recovery);
+                    return Ok(end);
                 }
                 outputs.insert(activity.id.clone(), Map::new());
             }
@@ -259,13 +283,11 @@ pub async fn run_taught_flow(
                 let decided = deps.decider.decide(req).await?;
                 validate_flat_args(&activity.outputs, &decided)?;
                 outputs.insert(activity.id.clone(), decided);
-                trace.push(ActivityTrace {
-                    activity_id: activity.id.clone(),
-                    name: activity.name.clone(),
-                    kind: ActivityKind::Decision,
-                    status: TraceStatus::Completed,
-                    detail: "Decision completed with scoped context".into(),
-                });
+                trace.push(trace_of(
+                    &activity,
+                    TraceStatus::Completed,
+                    "Decision completed with scoped context",
+                ));
             }
         }
     }
@@ -279,79 +301,72 @@ pub async fn run_taught_flow(
 
 async fn run_mechanical(
     flow_id: &str,
-    ticket: u64,
     activity: &Activity,
     args: &Map<String, Value>,
     deps: &RunDeps<'_>,
     trace: &mut Vec<ActivityTrace>,
 ) -> Result<Option<RunOutcome>> {
+    let stopped = |trace: &mut Vec<ActivityTrace>, detail: String, reason: &str| {
+        trace.push(trace_of(activity, TraceStatus::Stopped, detail));
+        Some(RunOutcome::Stopped {
+            flow_id: flow_id.to_owned(),
+            reason: reason.to_owned(),
+            trace: trace.clone(),
+        })
+    };
+    let stale = |trace: &mut Vec<ActivityTrace>, reason: String| -> Result<Option<RunOutcome>> {
+        deps.store.mark_activity_stale(&activity.id, &reason)?;
+        trace.push(trace_of(activity, TraceStatus::Stale, reason.clone()));
+        Ok(Some(RunOutcome::NeedsRecovery {
+            flow_id: flow_id.to_owned(),
+            activity_id: activity.id.clone(),
+            reason,
+            trace: trace.clone(),
+        }))
+    };
+    let Some(mut held) = Held::begin(deps.interlock) else {
+        return Ok(stopped(trace, BUSY.into(), BUSY));
+    };
+
     for (idx, step) in activity.steps.iter().enumerate() {
-        if !deps.interlock.live(ticket) {
-            trace.push(ActivityTrace {
-                activity_id: activity.id.clone(),
-                name: activity.name.clone(),
-                kind: ActivityKind::Mechanical,
-                status: TraceStatus::Stopped,
-                detail: format!("User takeover before step {}", idx + 1),
-            });
-            return Ok(Some(RunOutcome::Stopped {
-                flow_id: flow_id.to_owned(),
-                reason: "Stopped because the user took over input".into(),
-                trace: trace.clone(),
-            }));
+        if held.live().is_none() {
+            return Ok(stopped(
+                trace,
+                format!("User takeover before step {}", idx + 1),
+                TAKEOVER,
+            ));
         }
 
         let located = match step.action {
             StepAction::FocusApp { .. } | StepAction::Shortcut { .. } => None,
             StepAction::Click | StepAction::TypeText { .. } => {
                 if !step.target.has_ax_identity() {
-                    let reason = format!(
-                        "Step {} in '{}' lacks AX role/title/identifier (blind coordinate clicks are disabled)",
-                        idx + 1,
-                        activity.name
+                    return stale(
+                        trace,
+                        format!(
+                            "Step {} in '{}' lacks AX role/title/identifier (blind coordinate clicks are disabled)",
+                            idx + 1,
+                            activity.name
+                        ),
                     );
-                    deps.store.mark_activity_stale(&activity.id, &reason)?;
-                    trace.push(ActivityTrace {
-                        activity_id: activity.id.clone(),
-                        name: activity.name.clone(),
-                        kind: ActivityKind::Mechanical,
-                        status: TraceStatus::Stale,
-                        detail: reason.clone(),
-                    });
-                    return Ok(Some(RunOutcome::NeedsRecovery {
-                        flow_id: flow_id.to_owned(),
-                        activity_id: activity.id.clone(),
-                        reason,
-                        trace: trace.clone(),
-                    }));
                 }
                 match deps.ui.find_control(&step.target).await? {
                     Some(ctrl) => Some(ctrl),
                     None => {
-                        let reason = format!(
-                            "Step {} control not found ({} '{}')",
-                            idx + 1,
-                            step.target.role,
-                            if step.target.title.is_empty() {
-                                &step.target.identifier
-                            } else {
-                                &step.target.title
-                            }
+                        let name = if step.target.title.is_empty() {
+                            &step.target.identifier
+                        } else {
+                            &step.target.title
+                        };
+                        return stale(
+                            trace,
+                            format!(
+                                "Step {} control not found ({} '{}')",
+                                idx + 1,
+                                step.target.role,
+                                name
+                            ),
                         );
-                        deps.store.mark_activity_stale(&activity.id, &reason)?;
-                        trace.push(ActivityTrace {
-                            activity_id: activity.id.clone(),
-                            name: activity.name.clone(),
-                            kind: ActivityKind::Mechanical,
-                            status: TraceStatus::Stale,
-                            detail: reason.clone(),
-                        });
-                        return Ok(Some(RunOutcome::NeedsRecovery {
-                            flow_id: flow_id.to_owned(),
-                            activity_id: activity.id.clone(),
-                            reason,
-                            trace: trace.clone(),
-                        }));
                     }
                 }
             }
@@ -367,38 +382,41 @@ async fn run_mechanical(
                 label: format!("{} · step {}", activity.name, idx + 1),
                 details: format!("Confirm irreversible step in '{}'", activity.app),
             };
-            if !deps.approver.approve(&ask).await? {
-                trace.push(ActivityTrace {
-                    activity_id: activity.id.clone(),
-                    name: activity.name.clone(),
-                    kind: ActivityKind::Mechanical,
-                    status: TraceStatus::Stopped,
-                    detail: format!("User declined irreversible step {}", idx + 1),
-                });
-                return Ok(Some(RunOutcome::Stopped {
-                    flow_id: flow_id.to_owned(),
-                    reason: format!(
+            held.release();
+            let approved = deps.approver.approve(&ask).await?;
+            if !approved {
+                return Ok(stopped(
+                    trace,
+                    format!("User declined irreversible step {}", idx + 1),
+                    &format!(
                         "Declined irreversible step {} in '{}'",
                         idx + 1,
                         activity.name
                     ),
-                    trace: trace.clone(),
-                }));
+                ));
+            }
+            if !held.retake() {
+                return Ok(stopped(trace, BUSY.into(), BUSY));
             }
         }
 
+        let Some(ticket) = held.live() else {
+            return Ok(stopped(
+                trace,
+                format!("User takeover before step {}", idx + 1),
+                TAKEOVER,
+            ));
+        };
         deps.ui
-            .perform(located.as_ref(), step, rendered_text.as_deref())
+            .perform(ticket, located.as_ref(), step, rendered_text.as_deref())
             .await?;
     }
 
-    trace.push(ActivityTrace {
-        activity_id: activity.id.clone(),
-        name: activity.name.clone(),
-        kind: ActivityKind::Mechanical,
-        status: TraceStatus::Completed,
-        detail: format!("Executed {} verified steps", activity.steps.len()),
-    });
+    trace.push(trace_of(
+        activity,
+        TraceStatus::Completed,
+        format!("Executed {} verified steps", activity.steps.len()),
+    ));
     Ok(None)
 }
 
@@ -434,6 +452,7 @@ mod tests {
         }
         fn perform<'a>(
             &'a self,
+            _ticket: u64,
             _control: Option<&'a LocatedControl>,
             step: &'a RecordedStep,
             rendered_text: Option<&'a str>,
@@ -458,6 +477,7 @@ mod tests {
             &'a self,
             tool_name: &'a str,
             args: Value,
+            _approved: bool,
         ) -> BoxFuture<'a, Result<Value>> {
             let log = self.calls.clone();
             let name = tool_name.to_owned();
@@ -647,5 +667,114 @@ mod tests {
         ));
         assert_eq!(tool_calls.lock().unwrap().len(), 1);
         assert_eq!(tool_calls.lock().unwrap()[0].1["prompt"], "Fix navbar");
+    }
+
+    /// The production approver opens the confirmation card, which takes the
+    /// run lock itself. A run must not hold the lock while it asks.
+    struct LockCheckingApprover {
+        lock: Arc<Interlock>,
+        saw_free: Arc<Mutex<Vec<bool>>>,
+    }
+    impl Approve for LockCheckingApprover {
+        fn approve<'a>(&'a self, _ask: &'a Ask) -> BoxFuture<'a, Result<bool>> {
+            let free = match self.lock.begin() {
+                Some(t) => {
+                    self.lock.finish(t);
+                    true
+                }
+                None => false,
+            };
+            self.saw_free.lock().unwrap().push(free);
+            Box::pin(async move { Ok(free) })
+        }
+    }
+
+    #[tokio::test]
+    async fn releases_the_run_lock_while_asking_for_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let lock = Arc::new(Interlock::default());
+        let ui_calls = Arc::new(Mutex::new(vec![]));
+        let tool_calls = Arc::new(Mutex::new(vec![]));
+        let saw_free = Arc::new(Mutex::new(vec![]));
+        let send = Activity {
+            id: "send".into(),
+            name: "Send reply".into(),
+            app: "Mail".into(),
+            purpose: "Send".into(),
+            kind: ActivityKind::Mechanical,
+            status: ActivityStatus::Active,
+            inputs: vec![],
+            outputs: vec![],
+            steps: vec![RecordedStep {
+                target: StepTarget {
+                    role: "AXButton".into(),
+                    title: "Send".into(),
+                    ..Default::default()
+                },
+                action: StepAction::Click,
+                irreversible: true,
+                note: String::new(),
+            }],
+            tool_binding: None,
+            example_note: String::new(),
+            stale_reason: None,
+            version: 1,
+        };
+        let mut launch = send.clone();
+        launch.id = "launch".into();
+        launch.steps.clear();
+        launch.tool_binding = Some(crate::taught_flow::ToolBinding {
+            tool_name: "orca_launch_agent".into(),
+            arg_map: BTreeMap::new(),
+            irreversible: true,
+        });
+        store.save_activity(&send).unwrap();
+        store.save_activity(&launch).unwrap();
+        let flow = TaughtFlow {
+            id: "f2".into(),
+            name: "Reply then launch".into(),
+            description: String::new(),
+            inputs: vec![],
+            steps: vec![
+                ActivityInvocation {
+                    activity_id: "send".into(),
+                    args: BTreeMap::new(),
+                },
+                ActivityInvocation {
+                    activity_id: "launch".into(),
+                    args: BTreeMap::new(),
+                },
+            ],
+            source_session_id: None,
+            version: 1,
+            updated_at: "2026-12-20T03:00:00Z".into(),
+        };
+        let deps = RunDeps {
+            store: &store,
+            interlock: &lock,
+            ui: &FakeUi {
+                found: true,
+                calls: ui_calls.clone(),
+            },
+            tools: &FakeTools {
+                calls: tool_calls.clone(),
+            },
+            decider: &FakeDecider,
+            approver: &LockCheckingApprover {
+                lock: lock.clone(),
+                saw_free: saw_free.clone(),
+            },
+        };
+        let outcome = run_taught_flow(&flow, &Map::new(), &deps).await.unwrap();
+        assert_eq!(*saw_free.lock().unwrap(), vec![true, true]);
+        assert!(
+            matches!(outcome, RunOutcome::Completed { .. }),
+            "{outcome:?}"
+        );
+        assert_eq!(ui_calls.lock().unwrap().len(), 1);
+        assert_eq!(tool_calls.lock().unwrap().len(), 1);
+        // The run gives the lock back when it ends.
+        assert!(lock.begin().is_some());
     }
 }

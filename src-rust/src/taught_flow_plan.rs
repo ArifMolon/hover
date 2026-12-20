@@ -8,7 +8,6 @@
 use crate::{
     guard::{self, Redactor},
     model::short,
-    providers::execution::{self, Call},
     settings::{Keys, Prefs},
     sources::SourceTool,
     taught_flow::{
@@ -200,17 +199,8 @@ pub async fn segment_session(
         "Recording has no captured events to segment"
     );
     let prompt = build_segmentation_prompt(session, available_tools, existing_activities);
-    let provider = execution::of(prefs.vessel);
-    let raw = provider
-        .generate(Call {
-            http,
-            k: keys,
-            p: prefs,
-            text: &prompt,
-            image: None,
-            structured: true,
-        })
-        .await?;
+    // `generate` validates the preferences and removes saved secrets from the prompt.
+    let raw = crate::providers::generate(http, keys, prefs, &prompt, None, true).await?;
     parse_review_draft(&raw, &session.id, available_tools, redactor)
 }
 
