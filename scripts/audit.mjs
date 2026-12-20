@@ -16,20 +16,12 @@ const faults = [],
   checks = []
 const only = process.env.ENGINE
 const local = 'http://127.0.0.1:17773/'
-// The snapshot's catalogue: tools from the golden fixture, provider text as
-// src-rust/src/providers/*.rs publishes it.
+// The snapshot's catalogue: tools from the golden fixture, providers from
+// the fixture a Rust test compares with what src-rust/src/providers publishes.
+const fixture = async (path) => JSON.parse(await readFile(new URL(path, import.meta.url), 'utf8'))
 const catalogue = {
-  tools: JSON.parse(await readFile(new URL('../src-rust/tests/fixtures/tool-catalogue.json', import.meta.url), 'utf8')).catalogue.tools,
-  providers: [
-    { id: 'codex', label: 'Codex · ChatGPT', short: 'Codex', description: 'Uses your ChatGPT subscription through Codex CLI.' },
-    { id: 'claude', label: 'Claude · Subscription', short: 'Claude', description: 'Uses your selected account through Claude Code.' },
-    { id: 'anthropic', label: 'Anthropic API', short: 'Anthropic API', description: 'Uses the Messages API with your Anthropic key.' },
-    { id: 'gemini', label: 'Gemini 4 Neon · API', short: 'Neon', description: 'Google AI credits · Shares a key with Decision 2 and Gemini Live.' },
-    { id: 'carbon', label: 'Gemini 4 Carbon · API', short: 'Carbon', description: 'Google AI credits · Shares a key with Decision 2 and Gemini Live.' },
-    { id: 'local', label: 'Local model', short: 'Local model', description: 'Use Ollama, LM Studio or another model server on this computer.' },
-    { id: 'compatible', label: 'Compatible API', short: 'Compatible API', description: 'This HTTPS endpoint receives your requests. Its key is tied to the saved API base.' },
-    { id: 'openai', label: 'OpenAI API', short: 'OpenAI API', description: 'Uses the Responses API with storage disabled.' },
-  ],
+  tools: (await fixture('../src-rust/tests/fixtures/tool-catalogue.json')).catalogue.tools,
+  providers: await fixture('./fixtures/providers.json'),
 }
 const fixtures = (catalogue) => {
   const surface = new URLSearchParams(location.search).get('surface')

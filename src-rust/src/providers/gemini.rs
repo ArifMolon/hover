@@ -30,6 +30,13 @@ impl GeminiModel {
             Self::Carbon => "gemini-4-carbon",
         }
     }
+    /// The model list's label and short name.
+    fn menu(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Neon => ("Gemini 4 Neon · API", "Neon"),
+            Self::Carbon => ("Gemini 4 Carbon · API", "Carbon"),
+        }
+    }
     fn title(self) -> &'static str {
         match self {
             Self::Neon => "Gemini 4 Neon",
@@ -37,8 +44,8 @@ impl GeminiModel {
         }
     }
 }
-fn chosen(p: &Prefs) -> GeminiModel {
-    match p.vessel {
+fn chosen(v: Vessel) -> GeminiModel {
+    match v {
         Vessel::Google(m) => m,
         _ => GeminiModel::default(),
     }
@@ -47,24 +54,24 @@ fn chosen(p: &Prefs) -> GeminiModel {
 pub(super) struct Gemini;
 impl Provider for Gemini {
     fn menu(&self, v: Vessel) -> Menu {
-        let (label, short) = match v {
-            Vessel::Google(GeminiModel::Carbon) => ("Gemini 4 Carbon · API", "Carbon"),
-            _ => ("Gemini 4 Neon · API", "Neon"),
-        };
+        let (label, short) = chosen(v).menu();
         Menu {
             label,
             short,
             description: "Google AI credits · Shares a key with Decision 2 and Gemini Live.",
         }
     }
+    fn family(&self) -> &'static str {
+        "gemini"
+    }
     fn name(&self) -> &'static str {
         "Google API"
     }
     fn model<'a>(&self, p: &'a Prefs) -> &'a str {
-        chosen(p).id()
+        chosen(p.vessel).id()
     }
     fn label(&self, p: &Prefs) -> String {
-        format!("{} · {}", chosen(p).title(), self.name())
+        format!("{} · {}", chosen(p.vessel).title(), self.name())
     }
     fn credential(&self) -> Option<&'static str> {
         Some("google")

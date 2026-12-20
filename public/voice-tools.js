@@ -1,15 +1,7 @@
 // The tool facts the native side publishes in the snapshot's `catalogue`.
-// `tools` is the client tool list. It starts with a seed because duplex.js
-// copies it at load, before the first snapshot; a test compares the seed
-// with the native catalogue.
-export const tools = [
-  'run_desktop_task',
-  'research_with_firecrawl',
-  'inspect_screen',
-  'recall_memory',
-  'save_memory',
-  'pause_or_stop_agent',
-]
+// `tools` is the client tool list, empty until the first snapshot. Read it
+// when needed: `readTools` refills it in place.
+export const tools = []
 const faces = new Map()
 export const toolFace = (name) => faces.get(name)
 export function readTools(list) {

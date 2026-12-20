@@ -1,4 +1,4 @@
-import { $, all, icon, option, select, sw, providers, codexPresets, voices, fireIcon, providerDescriptions } from './layout.js'
+import { $, all, icon, option, select, sw, providers, codexPresets, voices, fireIcon, providerDescriptions, providerFacts } from './layout.js'
 
 const protocols = {
   chat: 'Chat Completions',
@@ -148,7 +148,9 @@ export function providerPanel({ current, send, notify, values, changed, probe, p
     const { prefs, keys } = current() || {}
     if (!prefs) return
     const chosen = $('#planner').value
-    const family = { openai: 'codex', anthropic: 'claude', carbon: 'gemini' }[chosen] || chosen
+    // Unknown until the snapshot's catalogue arrives: then nothing is ruled out.
+    const facts = providerFacts[chosen] || {}
+    const family = facts.family || chosen
     $('#plan-symbol').innerHTML = accounts.includes(family)
       ? emblem(family)
       : icon({ gemini: 'compass', local: 'monitor', compatible: 'plugs-connected' }[family] || 'stack-simple')
@@ -163,19 +165,15 @@ export function providerPanel({ current, send, notify, values, changed, probe, p
     $('#research-info').textContent = locked ? 'Cloud off' : keys.firecrawl ? 'Firecrawl' : 'Connect research'
     $('#budget-line').hidden = !$('#reflex').checked
     $('#planner-hint').textContent = providerDescriptions[chosen] || ''
-    $('#planner-billing').textContent = accounts.includes(chosen)
-      ? 'CLI account'
-      : chosen === 'local'
-        ? 'Loopback'
-        : chosen === 'compatible'
-          ? 'Custom endpoint'
-          : 'API billing'
-    $('#planner-key').hidden = !['gemini', 'carbon', 'openai', 'anthropic'].includes(chosen)
+    $('#planner-billing').textContent =
+      { account: 'CLI account', loopback: 'Loopback', endpoint: 'Custom endpoint', api: 'API billing' }[
+        facts.billing
+      ] || ''
+    $('#planner-key').hidden = facts.needs_key === false
     const fast = chosen === 'codex' && $('#codex_preset').value !== 'standard'
     $('#codex_model').closest('label').hidden = fast
     $('#speed-hint').hidden = !fast
-    $('[data-action="models"]').hidden =
-      fast || !['local', 'compatible', 'openai', 'anthropic', 'codex'].includes(chosen)
+    $('[data-action="models"]').hidden = fast || facts.lists_models === false
     for (const name of ['local', 'compatible'])
       $('#' + name + '_json').closest('label').hidden = $('#' + name + '_protocol').value === 'messages'
     if (invalidate) {

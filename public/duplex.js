@@ -4,7 +4,6 @@ import { tools as voiceTools } from './voice-tools.js'
 // WebRTC carries audio only. The native process owns Google authorization,
 // interaction identity and the local capability checks on every tool call.
 const stop = 'pause_or_stop_agent'
-const tools = new Set(voiceTools)
 const open = (channel) => channel?.readyState === 'open'
 async function waitForClose(done, delay) {
   let timeout
@@ -249,7 +248,7 @@ export class DuplexPeer {
     const generation = this.toolGeneration
     const reply = { event_type: 'function_result', call_id: callId, name, is_error: false }
     try {
-      if (!tools.has(name) || (name !== stop && this.muted)) throw Error()
+      if (!voiceTools.includes(name) || (name !== stop && this.muted)) throw Error()
       reply.result = await this.send('voice_tool', { id: this.id, callId, name, args: args ?? {} })
     } catch {
       reply.is_error = true

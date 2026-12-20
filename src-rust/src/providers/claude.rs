@@ -13,6 +13,12 @@ impl Provider for Claude {
             description: "Uses your selected account through Claude Code.",
         }
     }
+    fn family(&self) -> &'static str {
+        "claude"
+    }
+    fn billing(&self) -> &'static str {
+        "account"
+    }
     fn name(&self) -> &'static str {
         "Claude CLI"
     }

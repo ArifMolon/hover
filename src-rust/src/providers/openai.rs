@@ -14,6 +14,12 @@ impl Provider for Openai {
             description: "Uses the Responses API with storage disabled.",
         }
     }
+    fn family(&self) -> &'static str {
+        "codex"
+    }
+    fn lists_models(&self) -> bool {
+        true
+    }
     fn name(&self) -> &'static str {
         "OpenAI API"
     }

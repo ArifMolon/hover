@@ -32,6 +32,15 @@ impl Provider for Codex {
             description: "Uses your ChatGPT subscription through Codex CLI.",
         }
     }
+    fn family(&self) -> &'static str {
+        "codex"
+    }
+    fn billing(&self) -> &'static str {
+        "account"
+    }
+    fn lists_models(&self) -> bool {
+        true
+    }
     fn name(&self) -> &'static str {
         "Codex CLI"
     }

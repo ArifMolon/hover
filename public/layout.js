@@ -17,26 +17,51 @@ export const select = (id, values, title, cls = '') =>
     .join('')}</select>${icon('caret-down')}</span>`
 export const sw = (key, title, desc) =>
   `<label class="switch-row"><span><strong>${title}</strong><small>${desc}</small></span><input type="checkbox" id="${key}" role="switch"><span class="switch"></span></label>`
-// The execution choices by their `vessel` value. Their text comes from the
-// snapshot's `catalogue`; until it arrives each one shows its value.
-export const providers = Object.fromEntries(
-  ['gemini', 'carbon', 'codex', 'claude', 'anthropic', 'openai', 'local', 'compatible'].map((v) => [v, v]),
-)
+// The execution choices by their `vessel` value, all from the snapshot's
+// `catalogue`. `providerFacts` holds family, billing, needs_key, lists_models.
+export const providers = {}
 export const providerShort = {}
 export const providerDescriptions = {}
-export function readCatalogue(catalogue) {
+export const providerFacts = {}
+export function readCatalogue(catalogue, prefs) {
   readTools(catalogue?.tools)
-  if (!catalogue?.providers) return
-  for (const { id, label, short, description } of catalogue.providers) {
-    if (!Object.hasOwn(providers, id)) continue
-    providers[id] = label
-    providerShort[id] = short
-    providerDescriptions[id] = description
+  if (catalogue?.providers) {
+    for (const map of [providers, providerShort, providerDescriptions, providerFacts])
+      for (const key of Object.keys(map)) delete map[key]
+    for (const { id, label, short, description, ...facts } of catalogue.providers) {
+      providers[id] = label
+      providerShort[id] = short
+      providerDescriptions[id] = description
+      providerFacts[id] = facts
+    }
   }
-  // The model lists were built before the first snapshot.
+  // The current choice is always listed, under its value if nothing names it.
+  const current = prefs?.vessel
+  if (current && !Object.hasOwn(providers, current)) providers[current] = current
+  listChoices()
+}
+// The widget's tag under the model name: where the request goes.
+export const providerTag = (id) => ({ loopback: 'Local', account: 'CLI' })[providerFacts[id]?.billing] || 'API'
+// The model lists are built empty, before the first snapshot.
+function listChoices() {
   if (typeof document === 'undefined') return
-  for (const el of all('#vessel option, #widget-planner option, #planner option'))
-    if (Object.hasOwn(providers, el.value)) el.textContent = providers[el.value]
+  for (const [selector, values] of [
+    ['#vessel', executors()],
+    ['#widget-planner', executors()],
+    ['#planner', providers],
+  ]) {
+    const el = $(selector)
+    if (!el) continue
+    const chosen = el.value
+    const entries = chosen && !Object.hasOwn(values, chosen) ? { ...values, [chosen]: chosen } : values
+    const html = Object.entries(entries)
+      .map(([k, v]) => option(k, v))
+      .join('')
+    // Unchanged lists are left alone, so an open menu is not disturbed.
+    if (el.dataset.choices === html) continue
+    el.innerHTML = el.dataset.choices = html
+    el.value = chosen
+  }
 }
 export const codexPresets = {
   standard: 'Standard · CLI or custom model',
