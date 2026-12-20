@@ -21,6 +21,7 @@ import { coding } from './coding.js'
 import { studio } from './studio.js'
 import { connections } from './connections.js'
 import { renderMarkdown } from './markdown.js'
+import { taughtFlows } from './taught-flows.js'
 
 const pct = (v) => Math.round((v || 0) * 100) + '%'
 const ms = (v) => (v < 1 ? v.toFixed(2) : v < 10 ? v.toFixed(1) : String(Math.round(v)))
@@ -56,6 +57,7 @@ export function consoleUI(ctx) {
   const config = connections(ctx)
   const editor = studio(ctx)
   const handoff = coding(ctx)
+  const taught = taughtFlows(ctx)
   let turnVersion = 0,
     turns = [],
     speechDirty = false,
@@ -173,6 +175,7 @@ export function consoleUI(ctx) {
     }
     if (name === 'memory') {
       refreshWorkflows()
+      protect(null, taught.refresh)
       protect(null, find)
     }
   }
