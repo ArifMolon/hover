@@ -6,7 +6,7 @@
 
 **Owner:** agent
 
-**Status:** ready-for-agent
+**Status:** done (44abead)
 
 Spec stories: 27, 35.
 
