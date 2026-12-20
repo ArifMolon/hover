@@ -16,7 +16,7 @@ pub(super) enum TargetDisplay {
 /// "your screen", "the main display", "Hover's monitor".
 fn words(brand: &str) -> Regex {
     Regex::new(&format!(
-        r"(?i)\b(?:(?:on|to|onto|from) )?(?:(?<own>your|{}'?s)|(?<which>(?:the )?(?:main|primary|other|secondary|side|second))) (?:screen|display|monitor)\b",
+        r"(?i)\b(?:(?:on|to|onto|from) )?(?:(?<own>your|{}['’]?s)|(?<which>(?:the )?(?:main|primary|other|secondary|side|second))) (?:screen|display|monitor)\b",
         heard(brand)
     ))
     .unwrap()
@@ -538,6 +538,11 @@ mod brand_tests {
             assert!(found.name("own").is_some(), "{said}");
         }
         assert!(!words("Hover").is_match("Sohi's screen"));
+        // The app writes "Sohi’s screen" with a curly apostrophe.
+        for said in ["Sohi’s screen", "Hover’s monitor"] {
+            let found = sohi.captures(said).expect(said);
+            assert!(found.name("own").is_some(), "{said}");
+        }
         assert_eq!(
             read_target(&format!("Open Notes on {}'s screen", crate::brand::NAME)),
             Some(TargetDisplay::Widget)
