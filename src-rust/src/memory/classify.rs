@@ -260,7 +260,11 @@ impl crate::engine::Runtime {
         last: Option<&str>,
     ) -> anyhow::Result<Option<serde_json::Value>> {
         use super::route::{decide, rules, Verdict};
-        let ctx = Context::default();
+        let projects = self.sources.projects();
+        let ctx = Context {
+            projects: &projects,
+            ..Default::default()
+        };
         if !matches!(rules(said, &ctx), Verdict::Unsure) {
             return Ok(None);
         }

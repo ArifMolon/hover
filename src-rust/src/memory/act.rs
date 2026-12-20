@@ -6,7 +6,7 @@
 //! card and deletes only after yes. What policy refuses is said, never
 //! carried out.
 use super::route::{
-    decide, fold, lang, policy, rules, By, Classifier, Context, Kind, Lang, Op, Owner, Route,
+    decide, fold, lang, policy, rules, By, Classifier, Context, Kind, Lang, Need, Op, Owner, Route,
     Verdict,
 };
 use super::{cut, interleave, Access, Hit, MemorySource};
@@ -568,6 +568,26 @@ impl Runtime {
                 && !guard::injected(query),
             "Sensitive or untrusted text cannot be stored or searched"
         );
+        // Story 6: a project question that names none, with projects
+        // bound, asks which one and reads nothing.
+        if let Some(route) = route.filter(|r| r.need == Some(Need::Project)) {
+            let projects = self.sources.projects();
+            if !projects.is_empty() {
+                crate::trace::memory(&format!(
+                    "{} · read · {} · asked which project",
+                    route.owner.name(),
+                    by.note()
+                ));
+                let ask = if route.lang == Lang::Tr {
+                    "Hangi proje?"
+                } else {
+                    "Which project?"
+                };
+                let (by_kind, by_name) = parts(by);
+                return Ok(json!({"message":format!("{ask} {}", projects.join(", ")),
+                    "route":{"owner":route.owner.name(),"op":"read","by":by_kind,"name":by_name,"need":"project"}}));
+            }
+        }
         let local = self.local_memory(&k, self.preferences().embedding);
         let mut fallback = false;
         let matches = match route.filter(|r| !r.everywhere) {
@@ -721,8 +741,13 @@ impl Runtime {
     /// that did not happen (a refusal, nothing to save) is an error whose
     /// message the console shows.
     pub(crate) async fn console_save(&self, said: &str) -> Result<Value> {
+        let projects = self.sources.projects();
+        let ctx = Context {
+            projects: &projects,
+            ..Default::default()
+        };
         let saved = self
-            .save_memory(said, Context::default(), By::Rule("console save"), None)
+            .save_memory(said, ctx, By::Rule("console save"), None)
             .await?;
         ensure!(
             saved["saved"] == true,

@@ -65,6 +65,16 @@ impl MemorySource for Knowledge {
     fn access(&self) -> Access {
         Access::ReadOnly
     }
+    /// The projects of the last scan, in the order their bundles were found.
+    fn projects(&self) -> Vec<String> {
+        let mut projects: Vec<String> = Vec::new();
+        for doc in &self.index.current().0 {
+            if !projects.contains(&doc.project) {
+                projects.push(doc.project.clone());
+            }
+        }
+        projects
+    }
     async fn recall(&self, query: &str) -> Result<Vec<Hit>> {
         Ok(search(&self.index.current().0, query))
     }
@@ -338,6 +348,27 @@ mod tests {
             "shop/docs/knowledge/notes.md",
             "# Loose note\n\nNothing about money.\n",
         );
+    }
+
+    /// The router's project names are the bundles' project folders, each
+    /// once.
+    #[test]
+    fn projects_are_the_bundles_folders_each_once() {
+        let root = tempfile::tempdir().unwrap();
+        bundle(root.path());
+        write(
+            root.path(),
+            "Proje A/docs/knowledge/index.md",
+            "---\ntitle: A\n---\n",
+        );
+        write(
+            root.path(),
+            "Proje A/docs/knowledge/glossary.md",
+            "---\ntitle: Glossary\n---\n\nSeam.\n",
+        );
+        let mut projects = knowledge(root.path()).projects();
+        projects.sort();
+        assert_eq!(projects, ["Proje A", "shop"]);
     }
 
     #[tokio::test]

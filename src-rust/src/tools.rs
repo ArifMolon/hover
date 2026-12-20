@@ -987,7 +987,9 @@ fn save<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
             Some("fact") => Some(Owner::Local),
             _ => None,
         };
+        let projects = rt.sources.projects();
         let ctx = Context {
+            projects: &projects,
             hint,
             ..Default::default()
         };
@@ -1017,7 +1019,9 @@ fn recall<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
         route::{Context, Op, Owner},
     };
     Box::pin(async move {
+        let projects = rt.sources.projects();
         let ctx = Context {
+            projects: &projects,
             hint: r.args["source"].as_str().and_then(Owner::parse),
             ..Default::default()
         };

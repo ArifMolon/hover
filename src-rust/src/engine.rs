@@ -84,7 +84,8 @@ pub(crate) enum MemoryCall<'a> {
 }
 
 /// The run path's memory step, by local rules only: no model is asked.
-pub(crate) fn memory_call(goal: &str) -> Option<MemoryCall<'_>> {
+/// `projects` are the bound projects, as the router's context names them.
+pub(crate) fn memory_call<'a>(goal: &'a str, projects: &[String]) -> Option<MemoryCall<'a>> {
     use crate::memory::route::{
         clear, clear_write, fold, policy, rules, this_project, Context, Kind, Op, Owner, Route,
         Verdict,
@@ -110,7 +111,11 @@ pub(crate) fn memory_call(goal: &str) -> Option<MemoryCall<'_>> {
     // A memory tool is already asked for memory; a typed request or task is
     // not, so it needs words that clearly ask memory (a memory verb, or a
     // source named as the place to look) before the memory slot takes it.
-    match rules(goal, &Context::default()) {
+    let ctx = Context {
+        projects,
+        ..Default::default()
+    };
+    match rules(goal, &ctx) {
         // "Remember to mute notifications" is a task, not a fact to keep.
         Verdict::NotMemory => return None,
         Verdict::Memory(route, rule) => {
@@ -2724,9 +2729,14 @@ impl Run<'_> {
         if goal.eq_ignore_ascii_case("status") {
             return Ok(json!({"message":"Local controls ready","mode":self.mode}));
         }
+        // The bound projects name project knowledge, for MCP's refusal too.
+        let projects = engine.sources.projects();
         if self.origin == Origin::Mcp {
             ensure!(c.p.screen, "Desktop access is off for connected clients");
-            ensure!(memory_call(goal).is_none(), "Memory is local only");
+            ensure!(
+                memory_call(goal, &projects).is_none(),
+                "Memory is local only"
+            );
         }
         // Words Decision 2 read as memory and the rules are unsure of: the
         // router decides on the user's words, not the rewrite.
@@ -2739,7 +2749,7 @@ impl Run<'_> {
                 return Ok(found);
             }
         }
-        match memory_call(goal) {
+        match memory_call(goal, &projects) {
             Some(MemoryCall::Read(route, rule)) => {
                 let by = crate::memory::route::By::Rule(rule);
                 let mut found = engine.read_memory(Some(&route), by, goal).await?;
@@ -2781,9 +2791,11 @@ impl Run<'_> {
                 // "Remember this" saves this chat's last answer.
                 let last = crate::memory::last_result(&self.planning.prior_turns);
                 let by = By::Rule("save command");
-                let mut saved = engine
-                    .save_memory(goal, Context::default(), by, last)
-                    .await?;
+                let ctx = Context {
+                    projects: &projects,
+                    ..Default::default()
+                };
+                let mut saved = engine.save_memory(goal, ctx, by, last).await?;
                 if let Some(saved) = saved.as_object_mut() {
                     saved.remove("route");
                 }

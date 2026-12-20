@@ -62,6 +62,10 @@ pub trait MemorySource: Send + Sync {
     async fn save(&self, text: &str) -> Result<Value>;
     /// `false` if the source has no such fact.
     async fn forget(&self, id: &Value) -> Result<bool>;
+    /// The projects the source holds knowledge of, for the router.
+    fn projects(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// The sources that are on besides the local store, which is always read.
@@ -124,6 +128,18 @@ impl Sources {
         creates(self.outside[index].as_ref())?;
         self.write = Some(index);
         Ok(())
+    }
+
+    /// The projects every source on holds knowledge of: the router's
+    /// `Context::projects` at each entry point.
+    pub(crate) fn projects(&self) -> Vec<String> {
+        let mut projects: Vec<String> = Vec::new();
+        for project in self.outside.iter().flat_map(|s| s.projects()) {
+            if !projects.contains(&project) {
+                projects.push(project);
+            }
+        }
+        projects
     }
 
     /// Whether the named source is on. The local store always is.

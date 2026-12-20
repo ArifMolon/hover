@@ -3051,3 +3051,111 @@ async fn story_15_typed_is_refused_and_changes_nothing() {
         assert!(local_facts(&rt).is_empty(), "{said}");
     }
 }
+
+/// Project knowledge with two projects in its bound bundles: it names them,
+/// and records every search.
+struct TwoProjects {
+    asked: Mutex<Vec<String>>,
+}
+#[async_trait]
+impl MemorySource for TwoProjects {
+    fn name(&self) -> &str {
+        "knowledge"
+    }
+    fn access(&self) -> Access {
+        Access::ReadOnly
+    }
+    fn projects(&self) -> Vec<String> {
+        vec!["örnek-app".into(), "Proje A".into()]
+    }
+    async fn recall(&self, query: &str) -> Result<Vec<Hit>> {
+        self.asked.lock().unwrap().push(query.to_owned());
+        Ok(vec![Hit {
+            id: json!("k1"),
+            body: "Project Proje A: Services\nFile: services.md".into(),
+            at: "2026-12-01T00:00:00Z".into(),
+            score: 1.0,
+            read_only: false,
+        }])
+    }
+    async fn save(&self, _: &str) -> Result<Value> {
+        anyhow::bail!("read only")
+    }
+    async fn forget(&self, _: &Value) -> Result<bool> {
+        anyhow::bail!("read only")
+    }
+}
+fn two_projects(rt: &mut Runtime) -> Arc<TwoProjects> {
+    let source = Arc::new(TwoProjects {
+        asked: Default::default(),
+    });
+    rt.sources.add(source.clone()).unwrap();
+    source
+}
+
+/// Story 6: a project question that names no project, with two projects
+/// bound, asks which one and reads nothing; naming one reads it. Spoken
+/// and typed alike.
+#[tokio::test]
+async fn a_project_question_that_names_none_asks_which_project() {
+    for (said, ask) in [
+        (
+            "Hangi servis hangi bundle'a bağlı?",
+            "Hangi proje? örnek-app, Proje A",
+        ),
+        (
+            "Which services use which bundle in the project knowledge?",
+            "Which project? örnek-app, Proje A",
+        ),
+    ] {
+        let (mut rt, events, _dir) = runtime_with(Prefs::default());
+        let knowledge = two_projects(&mut rt);
+        let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": said }))
+            .await
+            .unwrap();
+        assert_eq!(reply["message"], ask, "{said}: {reply}");
+        assert!(knowledge.asked.lock().unwrap().is_empty(), "{said}");
+        let route = &events_named(&events, "memory_route")[0];
+        assert_eq!(route["need"], "project", "{said}");
+    }
+    // Typed: words that clearly ask memory (the bare question is not one).
+    for (said, ask) in [
+        (
+            "Glossary'de hangi servis hangi bundle'a bağlı?",
+            "Hangi proje? örnek-app, Proje A",
+        ),
+        (
+            "Which services use which bundle in the project knowledge?",
+            "Which project? örnek-app, Proje A",
+        ),
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let knowledge = two_projects(&mut rt);
+        let reply = rt
+            .run("q1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], "memory.recall", "{said}");
+        assert_eq!(reply["message"], ask, "{said}: {reply}");
+        assert!(knowledge.asked.lock().unwrap().is_empty(), "{said}");
+        assert_eq!(
+            reply["trace"]["memory"],
+            json!(["knowledge · read · local rule project knowledge · asked which project"]),
+            "{said}"
+        );
+    }
+    // A named project is read, spoken and typed.
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    let knowledge = two_projects(&mut rt);
+    let said = "Proje A'nın glossary'sinde hangi servis hangi bundle'a bağlı?";
+    let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": said }))
+        .await
+        .unwrap();
+    assert_eq!(reply["matches"].as_array().unwrap().len(), 1, "{reply}");
+    let reply = rt
+        .run("q2".into(), said.into(), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(reply["matches"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(knowledge.asked.lock().unwrap().len(), 2);
+}
