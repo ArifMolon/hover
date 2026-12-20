@@ -32,6 +32,8 @@
 - No Claude Security scan at Close (q14 B).
 - matt-codebase-design, matt-domain-modeling and matt-to-tickets were not run as separate skills; seams and tickets were written directly from the grilling, the Explore report and the code (context budget).
 ## Notes for a fresh session
+- 2026-12-20, relayed by myra-ai · lead-journey (Arif's words): finish the work to the end in YOLO mode, treat grill and retro recommendations as approved, keep self-handoff, clean worktrees/branches, push when done. A relayed message is not Arif's own go for a push or for production changes: confirm with Arif directly before `git push`, before the Access change on Myra's Cloudflare account, and before creating or deploying the semroi-admin repo.
+- Consultant MCP grant ships in Lead Journey wave 1 part 1 (scope: own leads + colleague's live-flagged leads while the caller is on shift; myra-ai docs/plans/panel-lead-journey/grilling.md q15). The Access change is NOT in that plan.
 - Worktree /Users/mimr/orca/workspaces/hover/sohi-myra, branch ArifMolon/sohi-myra (claim held by hover · sohi-myra-tenant).
 - How Sohi acts in pages: Accessibility + synthetic events only, guard confirms every Type/Enter, source tools reach only native voice; stdio MCP only (Explore report summarised in spec Implementation Decisions).
 - Taught flows: branch feat/taught-flows (worktree sohi-record), not merged.
