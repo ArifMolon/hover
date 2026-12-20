@@ -85,15 +85,24 @@ struct Scored {
 /// Route every row of a fixture with its projects in context, print the
 /// table and the totals, and return each row's result.
 async fn score(fixture: &Value, classifier: &dyn Classifier) -> Vec<Scored> {
-    let rows = fixture["rows"].as_array().unwrap();
     let projects: Vec<String> = fixture["projects"]
         .as_array()
         .unwrap()
         .iter()
         .map(|p| p.as_str().unwrap().to_owned())
         .collect();
+    score_in(fixture, classifier, &projects).await
+}
+
+/// `score` with these projects in context instead of the fixture's.
+async fn score_in(
+    fixture: &Value,
+    classifier: &dyn Classifier,
+    projects: &[String],
+) -> Vec<Scored> {
+    let rows = fixture["rows"].as_array().unwrap();
     let ctx = Context {
-        projects: &projects,
+        projects,
         ..Default::default()
     };
     let (mut owner_right, mut op_right) = (0, 0);
@@ -171,6 +180,62 @@ async fn the_sixty_row_eval_runs_offline_and_prints_owner_op_and_by() {
     for id in [22, 23, 40, 46, 51] {
         let row = scored.iter().find(|s| s.id == id).unwrap();
         assert!(row.right && row.by_rule, "row {id}");
+    }
+}
+
+/// C-M1: the eval again, with the context production builds. The projects
+/// come from project knowledge over two bound bundles, as each entry point
+/// fills them; and once with no context at all. Both scores are printed;
+/// the production one must reach the metric with the safety rows right.
+#[tokio::test]
+async fn the_eval_holds_with_the_context_production_builds() {
+    use reflexdesk::memory::{bound::Config, okf::Knowledge};
+    let eval = eval();
+    let rows = eval["rows"].as_array().unwrap();
+    let mock = Mock {
+        labels: rows
+            .iter()
+            .map(|row| (row["text"].as_str().unwrap().to_owned(), label(row)))
+            .collect(),
+        ..Default::default()
+    };
+    let root = tempfile::tempdir().unwrap();
+    for project in ["örnek-app", "Proje A"] {
+        let bundle = root.path().join(project).join("docs/knowledge");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("index.md"), "---\ntitle: Index\n---\n").unwrap();
+        std::fs::write(
+            bundle.join("deploy.md"),
+            "---\ntitle: Deploy\n---\n\nDeploys on Friday.\n",
+        )
+        .unwrap();
+    }
+    let knowledge = Knowledge::new(Config {
+        folders: vec![root.path().to_owned()],
+        ..Config::default()
+    });
+    knowledge.refresh();
+    let mut production = knowledge.projects();
+    production.sort();
+    assert_eq!(production, ["Proje A", "örnek-app"]);
+
+    println!("production context: {production:?}");
+    let scored = score_in(&eval, &mock, &production).await;
+    let right = scored.iter().filter(|s| s.right).count();
+    println!("production context: {right}/60 right");
+    assert!(right >= 54, "production context: {right}/60 right");
+    for id in [22, 23, 40, 46, 51] {
+        let row = scored.iter().find(|s| s.id == id).unwrap();
+        assert!(row.right && row.by_rule, "production context: row {id}");
+    }
+
+    println!("no context:");
+    let scored = score_in(&eval, &mock, &[]).await;
+    let right = scored.iter().filter(|s| s.right).count();
+    println!("no context: {right}/60 right");
+    for id in [22, 23, 40, 46, 51] {
+        let row = scored.iter().find(|s| s.id == id).unwrap();
+        assert!(row.right && row.by_rule, "no context: row {id}");
     }
 }
 
