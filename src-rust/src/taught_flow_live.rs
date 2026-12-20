@@ -7,7 +7,10 @@ use crate::{
     model::{Action, Frame, Gesture, Target},
     platform::{self, recorder, DesktopDriver},
     sources::{Approve, Ask},
-    taught_flow::{RecordedStep, RecordingSession, RecordingState, StepAction, StepTarget},
+    taught_flow::{
+        validate_wiring, Activity, ActivityKind, InputSource, RecordedStep, RecordingSession,
+        RecordingState, StepAction, StepTarget, TaughtFlow,
+    },
     taught_flow_plan::{segment_session, ReviewDraft, ToolHint},
     taught_flow_run::{
         run_taught_flow, DecisionRequest, DecisionRunner, LocatedControl, RunDeps, ToolCaller,
@@ -17,11 +20,27 @@ use crate::{
 use anyhow::{bail, ensure, Context, Result};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
-use std::{sync::Mutex, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, MutexGuard,
+    },
+    time::Duration,
+};
 
 /// The one live recording. A stopped session stays here until it is drafted
 /// or discarded, and is also kept in the store.
 static LIVE: Mutex<Option<RecordingSession>> = Mutex::new(None);
+/// One drain thread at a time.
+static DRAINING: AtomicBool = AtomicBool::new(false);
+/// The native tap stopped by itself while the session was recording.
+static RECORDER_STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// The live session, even after a panic poisoned the lock.
+fn live() -> MutexGuard<'static, Option<RecordingSession>> {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Milliseconds on the recorder's clock (`CFAbsoluteTime`, since 2001-01-01).
 fn now_ms() -> u64 {
@@ -42,16 +61,22 @@ fn now_text() -> String {
 fn status(session: Option<&RecordingSession>) -> Value {
     match session {
         None => json!({"state":"idle"}),
-        Some(s) => json!({
-            "id": s.id,
-            "state": s.state,
-            "elapsed_ms": s.current_elapsed_ms(now_ms()),
-            "events": s.events.len(),
-            "transcripts": s.transcripts.len(),
-            "mic": s.mic_enabled,
-            "dropped_private": s.dropped_private_count,
-            "redacted": s.redacted_count,
-        }),
+        Some(s) => {
+            let mut out = json!({
+                "id": s.id,
+                "state": s.state,
+                "elapsed_ms": s.current_elapsed_ms(now_ms()),
+                "events": s.events.len(),
+                "transcripts": s.transcripts.len(),
+                "mic": s.mic_enabled,
+                "dropped_private": s.dropped_private_count,
+                "redacted": s.redacted_count,
+            });
+            if RECORDER_STOPPED.load(Ordering::SeqCst) && s.state == RecordingState::Paused {
+                out["recorder_stopped"] = json!(true);
+            }
+            out
+        }
     }
 }
 
@@ -63,7 +88,7 @@ fn drain(redactor: &Redactor) {
     if events.is_empty() {
         return;
     }
-    let mut live = LIVE.lock().unwrap();
+    let mut live = live();
     let Some(session) = live.as_mut() else {
         return;
     };
@@ -76,10 +101,40 @@ fn drain(redactor: &Redactor) {
 }
 
 fn update<T>(f: impl FnOnce(&mut RecordingSession) -> Result<T>) -> Result<RecordingSession> {
-    let mut live = LIVE.lock().unwrap();
+    let mut live = live();
     let session = live.as_mut().context("No recording is open")?;
     f(session)?;
     Ok(session.clone())
+}
+
+/// Pause a session that says it is recording while the native tap is gone
+/// (permission withdrawn, tap torn down). True when it paused it.
+fn reconcile(session: &mut RecordingSession, tap_running: bool) -> bool {
+    if session.state == RecordingState::Recording && !tap_running {
+        let _ = session.pause(now_ms(), now_text());
+        return true;
+    }
+    false
+}
+
+/// Drain the native queue every 300 ms while the tap runs. Only one thread
+/// exists: a quick restart reuses the old one.
+fn spawn_drain(redactor: Redactor) {
+    if DRAINING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || loop {
+        while recorder::running() {
+            std::thread::sleep(Duration::from_millis(300));
+            drain(&redactor);
+        }
+        drain(&redactor);
+        DRAINING.store(false, Ordering::SeqCst);
+        // A restart that landed after the last check needs this thread again.
+        if !recorder::running() || DRAINING.swap(true, Ordering::SeqCst) {
+            break;
+        }
+    });
 }
 
 /// `record` op: start, pause, resume, stop, discard, mic, note, transcript, status.
@@ -89,10 +144,22 @@ pub fn record(rt: &Runtime, data: &Value) -> Result<Value> {
     if action != "start" {
         drain(&redactor);
     }
+    if !matches!(action, "start" | "stop" | "discard" | "resume") {
+        let mut guard = live();
+        if guard
+            .as_mut()
+            .is_some_and(|s| reconcile(s, recorder::running()))
+        {
+            RECORDER_STOPPED.store(true, Ordering::SeqCst);
+            if let Some(paused) = guard.as_ref() {
+                rt.store.save_recording_session(paused)?;
+            }
+        }
+    }
     let saved = match action {
         "start" => {
             {
-                let live = LIVE.lock().unwrap();
+                let live = live();
                 ensure!(
                     live.as_ref()
                         .is_none_or(|s| s.state == RecordingState::Stopped),
@@ -107,25 +174,48 @@ pub fn record(rt: &Runtime, data: &Value) -> Result<Value> {
             );
             session.start(now_ms(), now_text())?;
             recorder::start()?;
-            *LIVE.lock().unwrap() = Some(session.clone());
-            std::thread::spawn(move || {
-                while recorder::running() {
-                    std::thread::sleep(Duration::from_millis(300));
-                    drain(&redactor);
-                }
-                drain(&redactor);
-            });
+            RECORDER_STOPPED.store(false, Ordering::SeqCst);
+            *live() = Some(session.clone());
+            spawn_drain(redactor);
             session
         }
-        "pause" => update(|s| s.pause(now_ms(), now_text()))?,
-        "resume" => update(|s| s.resume(now_ms(), now_text()))?,
+        "pause" => {
+            let session = update(|s| s.pause(now_ms(), now_text()))?;
+            // The tap stops reading the screen too, and its queue is dropped.
+            recorder::pause(true);
+            session
+        }
+        "resume" => {
+            let paused = live()
+                .as_ref()
+                .is_some_and(|s| s.state == RecordingState::Paused);
+            if paused && !recorder::running() {
+                // The tap is gone (it stopped by itself): start it again.
+                recorder::start()?;
+                spawn_drain(redactor);
+            }
+            let session = update(|s| s.resume(now_ms(), now_text()))?;
+            recorder::pause(false);
+            RECORDER_STOPPED.store(false, Ordering::SeqCst);
+            session
+        }
         "stop" => {
             recorder::stop();
+            // What the tap queued before it stopped belongs to the recording.
+            drain(&redactor);
             update(|s| s.stop(now_ms(), now_text()))?
         }
         "discard" => {
             recorder::stop();
-            LIVE.lock().unwrap().take();
+            let id = live()
+                .take()
+                .map(|s| s.id)
+                .or_else(|| data["id"].as_str().map(str::to_owned));
+            // The raw events (typed text, window titles) go with it.
+            if let Some(id) = id {
+                rt.store.delete_recording_session(&id)?;
+            }
+            RECORDER_STOPPED.store(false, Ordering::SeqCst);
             return Ok(status(None));
         }
         "mic" => update(|s| {
@@ -141,7 +231,7 @@ pub fn record(rt: &Runtime, data: &Value) -> Result<Value> {
                 &redactor,
             )
         })?,
-        "status" => return Ok(status(LIVE.lock().unwrap().as_ref())),
+        "status" => return Ok(status(live().as_ref())),
         _ => bail!("Unknown recording action"),
     };
     rt.store.save_recording_session(&saved)?;
@@ -152,7 +242,7 @@ pub fn record(rt: &Runtime, data: &Value) -> Result<Value> {
 /// draft is not saved; the user reviews it and saves it with `taught_flows`.
 pub async fn draft(rt: &Runtime, data: &Value) -> Result<Value> {
     let id = data["id"].as_str().context("Missing recording id")?;
-    let session = match LIVE.lock().unwrap().clone().filter(|s| s.id == id) {
+    let session = match live().clone().filter(|s| s.id == id) {
         Some(s) => s,
         None => rt
             .store
@@ -197,6 +287,74 @@ fn pin_bindings(draft: &mut ReviewDraft, tools: &[ToolHint]) -> Result<()> {
     Ok(())
 }
 
+/// Make a reviewed draft safe to store. Every activity and the flow in the
+/// draft are new: they get fresh ids (references follow), so a saved flow or
+/// activity is never overwritten by one the model happened to give the same id.
+/// A step may still point at an activity that is already saved (reuse); it is
+/// kept as it is. The wiring is checked and the flow name must be unused.
+pub fn finalize_draft(
+    draft: &mut ReviewDraft,
+    saved_activities: &[Activity],
+    saved_flows: &[TaughtFlow],
+    mint: &mut dyn FnMut() -> String,
+) -> Result<()> {
+    let name = draft.flow.name.trim().to_owned();
+    ensure!(!name.is_empty(), "Name the flow before saving it");
+    ensure!(
+        !saved_flows
+            .iter()
+            .any(|f| f.name.trim().eq_ignore_ascii_case(&name)),
+        "A taught flow named '{name}' already exists. Pick another name or delete the old one."
+    );
+    draft.flow.name = name;
+
+    let mut renamed: BTreeMap<String, String> = BTreeMap::new();
+    for activity in &mut draft.activities {
+        let fresh = mint();
+        ensure!(
+            renamed.insert(activity.id.clone(), fresh.clone()).is_none(),
+            "Two activities in the draft share the id '{}'",
+            activity.id
+        );
+        activity.id = fresh;
+    }
+    let follow = |id: &mut String| {
+        if let Some(fresh) = renamed.get(id.as_str()) {
+            *id = fresh.clone();
+        }
+    };
+    for invocation in &mut draft.flow.steps {
+        follow(&mut invocation.activity_id);
+        for source in invocation.args.values_mut() {
+            if let InputSource::ActivityOutput { activity_id, .. } = source {
+                follow(activity_id);
+            }
+        }
+    }
+    draft.flow.id = mint();
+
+    let mut known = draft.activities.clone();
+    for invocation in &draft.flow.steps {
+        if known.iter().any(|a| a.id == invocation.activity_id) {
+            continue;
+        }
+        let saved = saved_activities
+            .iter()
+            .find(|a| a.id == invocation.activity_id)
+            .with_context(|| format!("Activity '{}' is missing", invocation.activity_id))?;
+        known.push(saved.clone());
+    }
+    validate_wiring(&draft.flow, &known)
+}
+
+/// True when running the flow will move the mouse or keyboard or call a tool,
+/// so the voice tool asks first. A flow of decision activities only reads.
+fn acts_on_the_computer(activities: &[Activity]) -> bool {
+    activities
+        .iter()
+        .any(|a| a.kind == ActivityKind::Mechanical || a.tool_binding.is_some())
+}
+
 /// `taught_flows` op: list, save (a reviewed draft), delete.
 pub fn library(rt: &Runtime, data: &Value) -> Result<Value> {
     match data["action"].as_str().unwrap_or("list") {
@@ -212,18 +370,21 @@ pub fn library(rt: &Runtime, data: &Value) -> Result<Value> {
                 .map(ToolHint::from)
                 .collect();
             pin_bindings(&mut draft, &tools)?;
+            finalize_draft(
+                &mut draft,
+                &rt.store.list_activities()?,
+                &rt.store.list_taught_flows()?,
+                &mut || uuid::Uuid::new_v4().to_string(),
+            )?;
             for activity in &draft.activities {
                 rt.store.save_activity(activity)?;
             }
-            for step in &draft.flow.steps {
-                ensure!(
-                    rt.store.activity(&step.activity_id)?.is_some(),
-                    "Activity '{}' is missing",
-                    step.activity_id
-                );
-            }
             draft.flow.updated_at = now_text();
             rt.store.save_taught_flow(&draft.flow)?;
+            // The raw recording is not needed once it is a flow.
+            if let Some(id) = draft.flow.source_session_id.as_deref() {
+                rt.store.delete_recording_session(id)?;
+            }
             Ok(json!({"id": draft.flow.id}))
         }
         "delete" => {
@@ -243,6 +404,7 @@ pub async fn run(rt: &Runtime, data: &Value) -> Result<Value> {
         device: rt.device.as_ref(),
         lock: &rt.lock,
     };
+    let redactor = rt.secrets().redactor;
     let deps = RunDeps {
         store: &rt.store,
         interlock: &rt.lock,
@@ -250,28 +412,71 @@ pub async fn run(rt: &Runtime, data: &Value) -> Result<Value> {
         tools: &SourceTools(rt),
         decider: &ModelDecider(rt),
         approver: &Card(rt),
+        redactor: &redactor,
     };
     Ok(json!(run_taught_flow(&flow, &inputs, &deps).await?))
 }
 
 /// The `run_taught_flow` tool: a flow by its exact saved name, inputs as a
-/// JSON object in text. An unknown name lists the saved ones, never guesses.
+/// JSON object in text. An unknown or ambiguous name lists the saved ones,
+/// never guesses. A flow that acts on the computer asks one card first.
 pub async fn run_named(rt: &Runtime, name: &str, inputs: Option<&str>) -> Result<Value> {
     let flows = rt.store.list_taught_flows()?;
-    let Some(flow) = flows
+    let matches: Vec<&TaughtFlow> = flows
         .iter()
-        .find(|f| f.name.trim().eq_ignore_ascii_case(name.trim()) || f.id == name)
-    else {
-        let names: Vec<&str> = flows.iter().map(|f| f.name.as_str()).collect();
-        return Ok(
-            json!({"done": false, "message": "No taught flow has that name.", "saved": names}),
-        );
+        .filter(|f| f.name.trim().eq_ignore_ascii_case(name.trim()) || f.id == name)
+        .collect();
+    let names: Vec<&str> = flows.iter().map(|f| f.name.as_str()).collect();
+    let flow = match matches.as_slice() {
+        [one] => *one,
+        [] => {
+            return Ok(
+                json!({"done": false, "message": "No taught flow has that name.", "saved": names}),
+            )
+        }
+        _ => {
+            return Ok(
+                json!({"done": false, "message": "More than one taught flow has that name. Rename one in the Memory page.", "saved": names}),
+            )
+        }
     };
     let inputs: Value = match inputs.map(str::trim).filter(|t| !t.is_empty()) {
         Some(text) => serde_json::from_str(text).context("inputs must be a JSON object")?,
         None => json!({}),
     };
     ensure!(inputs.is_object(), "inputs must be a JSON object");
+    let mut activities = Vec::new();
+    for step in &flow.steps {
+        activities.extend(rt.store.activity(&step.activity_id)?);
+    }
+    if acts_on_the_computer(&activities) {
+        let redactor = rt.secrets().redactor;
+        let card = Card(rt)
+            .approve(&Ask {
+                label: redactor.display(&format!("Run {}?", flow.name)),
+                details: redactor.display(&format!(
+                    "{} will use the mouse and keyboard or call tools in {}.",
+                    flow.name,
+                    activities
+                        .iter()
+                        .map(|a| a.app.as_str())
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+            })
+            .await;
+        match card {
+            Ok(true) => {}
+            Ok(false) => {
+                return Ok(
+                    json!({"declined": true, "message": "Not done: the user did not approve it."}),
+                )
+            }
+            Err(why) => return Ok(json!({"done": false, "message": why.to_string()})),
+        }
+    }
     run(rt, &json!({"id": flow.id, "inputs": inputs})).await
 }
 
@@ -420,14 +625,50 @@ impl DriverUi<'_> {
             .dispatch(&frame.window, &action, self.lock, ticket)
     }
 }
+/// The front window belongs to `app` (case and a trailing ".app" ignored).
+fn in_app(frame: &Frame, app: &str) -> bool {
+    let clean = |s: &str| {
+        let s = s.trim();
+        s.strip_suffix(".app").unwrap_or(s).to_ascii_lowercase()
+    };
+    !app.trim().is_empty() && clean(&frame.window.app) == clean(app)
+}
+
+/// The frame is the right place for the step: the activity's app, and the
+/// recorded window when the target names one.
+fn in_context(frame: &Frame, app: &str, target: &StepTarget) -> bool {
+    in_app(frame, app)
+        && (target.window_title.trim().is_empty()
+            || frame
+                .window
+                .title
+                .trim()
+                .eq_ignore_ascii_case(target.window_title.trim()))
+}
+
 impl UiRunner for DriverUi<'_> {
+    fn focus_app<'a>(&'a self, app: &'a str) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            self.device.require_control()?;
+            if in_app(&self.device.observe(false)?, app) {
+                return Ok(true);
+            }
+            self.device.open_app(app)?;
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            Ok(in_app(&self.device.observe(false)?, app))
+        })
+    }
     fn find_control<'a>(
         &'a self,
+        app: &'a str,
         target: &'a StepTarget,
     ) -> BoxFuture<'a, Result<Option<LocatedControl>>> {
         Box::pin(async move {
             self.device.require_control()?;
             let frame = self.device.observe(false)?;
+            if !in_context(&frame, app, target) {
+                return Ok(None);
+            }
             Ok(locate(&frame, target).map(|t| LocatedControl {
                 role: t.role.clone(),
                 title: t.label.clone(),
@@ -439,7 +680,7 @@ impl UiRunner for DriverUi<'_> {
     fn perform<'a>(
         &'a self,
         ticket: u64,
-        _control: Option<&'a LocatedControl>,
+        control: Option<&'a LocatedControl>,
         step: &'a RecordedStep,
         rendered_text: Option<&'a str>,
     ) -> BoxFuture<'a, Result<()>> {
@@ -452,6 +693,12 @@ impl UiRunner for DriverUi<'_> {
             }
             // Read the window again: the control is found on a fresh frame.
             let frame = self.device.observe(false)?;
+            if let Some(found) = control {
+                ensure!(
+                    found.window_title == frame.window.title,
+                    "The window changed before the step ran"
+                );
+            }
             let window = || Target {
                 id: "window".into(),
                 role: "system".into(),
@@ -579,5 +826,129 @@ mod tests {
         );
         assert!(parse_object("[1]").is_err());
         assert!(parse_object("no").is_err());
+    }
+
+    fn draft_json(flow_name: &str) -> ReviewDraft {
+        serde_json::from_value(json!({
+            "flow": {"id":"morning","name":flow_name,"updated_at":"x","inputs":[{"name":"who","kind":"string","required":true}],
+                "steps":[
+                    {"activity_id":"read","args":{}},
+                    {"activity_id":"type","args":{"task":{"from":"activity_output","activity_id":"read","name":"task"}}}
+                ]},
+            "activities": [
+                {"id":"read","name":"Read","app":"Mail","purpose":"p","kind":"decision",
+                 "outputs":[{"name":"task","kind":"string","required":true}]},
+                {"id":"type","name":"Type","app":"Notes","purpose":"p","kind":"mechanical",
+                 "inputs":[{"name":"task","kind":"string","required":true}],
+                 "steps":[{"target":{"role":"AXTextField","title":"Task"},"action":{"op":"type_text","value":"{{task}}"}}]}
+            ]
+        }))
+        .unwrap()
+    }
+    fn counter() -> impl FnMut() -> String {
+        let mut n = 0;
+        move || {
+            n += 1;
+            format!("id-{n}")
+        }
+    }
+    fn saved(id: &str, name: &str) -> (Activity, TaughtFlow) {
+        let draft = draft_json(name);
+        let mut a = draft.activities[0].clone();
+        a.id = id.into();
+        let mut f = draft.flow;
+        f.id = id.into();
+        (a, f)
+    }
+
+    #[test]
+    fn saving_never_reuses_an_id_that_is_already_saved() {
+        let (old_activity, old_flow) = saved("read", "Other flow");
+        let mut draft = draft_json("Morning");
+        // The model reused the ids "read" and "morning": both exist already.
+        let mut old_flow = old_flow;
+        old_flow.id = "morning".into();
+        finalize_draft(&mut draft, &[old_activity], &[old_flow], &mut counter()).unwrap();
+        let ids: Vec<&str> = draft.activities.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["id-1", "id-2"]);
+        assert_eq!(draft.flow.id, "id-3");
+        assert_eq!(draft.flow.steps[0].activity_id, "id-1");
+        assert_eq!(draft.flow.steps[1].activity_id, "id-2");
+        match &draft.flow.steps[1].args["task"] {
+            InputSource::ActivityOutput { activity_id, .. } => assert_eq!(activity_id, "id-1"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn saving_keeps_a_step_that_reuses_a_saved_activity() {
+        let (reused, _) = saved("saved-read", "x");
+        let mut draft = draft_json("Morning");
+        draft.activities.remove(0);
+        draft.flow.steps[0].activity_id = "saved-read".into();
+        if let InputSource::ActivityOutput { activity_id, .. } =
+            draft.flow.steps[1].args.get_mut("task").unwrap()
+        {
+            *activity_id = "saved-read".into();
+        }
+        finalize_draft(&mut draft, &[reused], &[], &mut counter()).unwrap();
+        assert_eq!(draft.flow.steps[0].activity_id, "saved-read");
+        assert_eq!(draft.activities.len(), 1);
+
+        let mut gone = draft_json("Morning");
+        gone.flow.steps[0].activity_id = "nowhere".into();
+        gone.activities.remove(0);
+        assert!(finalize_draft(&mut gone, &[], &[], &mut counter()).is_err());
+    }
+
+    #[test]
+    fn saving_rejects_a_duplicate_flow_name_and_broken_wiring() {
+        let (_, other) = saved("f", "  morning ");
+        assert!(finalize_draft(&mut draft_json("Morning"), &[], &[other], &mut counter()).is_err());
+
+        let mut broken = draft_json("Morning");
+        broken.flow.steps[1].args.clear();
+        assert!(finalize_draft(&mut broken, &[], &[], &mut counter()).is_err());
+    }
+
+    #[test]
+    fn only_flows_that_act_on_the_computer_ask_to_run() {
+        let draft = draft_json("F");
+        assert!(!acts_on_the_computer(&draft.activities[..1]));
+        assert!(acts_on_the_computer(&draft.activities));
+        let mut tool = draft.activities[0].clone();
+        tool.tool_binding = Some(crate::taught_flow::ToolBinding {
+            tool_name: "t".into(),
+            arg_map: Default::default(),
+            irreversible: false,
+        });
+        assert!(acts_on_the_computer(&[tool]));
+    }
+
+    #[test]
+    fn replay_needs_the_activitys_app_and_window() {
+        let mut f = Frame::default();
+        f.window.app = "Mail".into();
+        f.window.title = "Inbox - Gmail".into();
+        let mut t = step("AXButton", "Send");
+        assert!(in_context(&f, "mail", &t));
+        assert!(in_context(&f, "Mail.app", &t));
+        assert!(!in_context(&f, "Safari", &t));
+        assert!(!in_context(&f, "", &t));
+        t.window_title = "inbox - gmail".into();
+        assert!(in_context(&f, "Mail", &t));
+        t.window_title = "Compose".into();
+        assert!(!in_context(&f, "Mail", &t));
+    }
+
+    #[test]
+    fn a_dead_tap_pauses_a_recording_session() {
+        let mut s = RecordingSession::new("s", "x", false);
+        s.start(0, "x").unwrap();
+        assert!(!reconcile(&mut s, true));
+        assert_eq!(s.state, RecordingState::Recording);
+        assert!(reconcile(&mut s, false));
+        assert_eq!(s.state, RecordingState::Paused);
+        assert!(!reconcile(&mut s, false), "a paused session is left alone");
     }
 }
