@@ -9,15 +9,17 @@
 //! outside text, so it goes through the injection guard and the redactor and
 //! is capped before it reaches a model. Nothing a source returns is logged.
 //!
-//! Only native voice sessions (Gemini Live and Fish Realtime) see source
-//! tools. Duplex, the Fish agent and the MCP server keep the catalogue only.
+//! Native voice sessions (Gemini Live and Fish Realtime) see source tools;
+//! typed chat sees only the read-only ones. Duplex, the Fish agent and the
+//! MCP server keep the catalogue only.
 pub mod mcp_client;
+pub mod mcp_http;
 pub mod orca;
 use crate::{guard, guard::Redactor, model::short};
 use anyhow::{ensure, Context, Result};
 use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A tool a source offers.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +36,9 @@ pub struct SourceTool {
     pub schema: Value,
     /// Its action cannot be undone, so every call asks for approval first.
     pub irreversible: bool,
+    /// The source says the tool only reads (MCP `readOnlyHint`). Unsaid
+    /// is false.
+    pub read_only: bool,
 }
 
 /// What an approval card shows for one irreversible call.
@@ -77,14 +82,24 @@ const RESULT_CAP: usize = 8000;
 const WITHHELD: &str = "[withheld: this outside text gave instructions]";
 
 pub struct Sources {
-    list: Vec<Box<dyn Source>>,
-    /// (source, tool) for every tool a voice session sees, in order.
-    shown: Vec<(usize, usize)>,
+    list: Vec<Arc<dyn Source>>,
+    /// The first `local` sources were found on this computer; the rest
+    /// come from the tenant's settings.
+    local: usize,
+    /// (source, tool name) for every tool a voice session sees, in order.
+    /// Looked up by name each time: a remote source lists again after a
+    /// sign-in, so an index taken now could point at another tool later.
+    shown: Vec<(usize, String)>,
 }
 impl Sources {
     /// A tool whose name is not a plain identifier, or that a catalogue tool
     /// or an earlier source already uses, is left out.
     pub fn new(list: Vec<Box<dyn Source>>) -> Self {
+        let list: Vec<Arc<dyn Source>> = list.into_iter().map(Arc::from).collect();
+        let local = list.len();
+        Self::shared(list, local)
+    }
+    fn shared(list: Vec<Arc<dyn Source>>, local: usize) -> Self {
         let mut taken: Vec<&str> = crate::tools::CATALOGUE
             .iter()
             .flat_map(|t| {
@@ -94,15 +109,21 @@ impl Sources {
             .collect();
         let mut shown = vec![];
         for (s, source) in list.iter().enumerate() {
-            for (t, tool) in source.tools().iter().enumerate() {
+            for tool in source.tools() {
                 let name = tool.name.as_str();
                 if identifier(name) && !taken.contains(&name) {
                     taken.push(name);
-                    shown.push((s, t));
+                    shown.push((s, name.to_owned()));
                 }
             }
         }
-        Self { list, shown }
+        Self { list, local, shown }
+    }
+    /// These sources' local ones, then `remote` in place of the remote
+    /// ones they had. A local name wins over a remote one.
+    pub fn with_remote(&self, remote: Vec<Arc<dyn Source>>) -> Self {
+        let list = self.list[..self.local].iter().cloned().chain(remote);
+        Self::shared(list.collect(), self.local)
     }
     pub fn none() -> Self {
         Self::new(vec![])
@@ -120,24 +141,31 @@ impl Sources {
         .map(|s| Box::new(s) as Box<dyn Source>);
         Self::new(orca.into_iter().chain(mcp).collect())
     }
+    /// Each shown tool as its source lists it now; one it no longer lists
+    /// is left out.
+    fn current(&self) -> impl Iterator<Item = (&dyn Source, &SourceTool)> {
+        self.shown.iter().filter_map(|(s, name)| {
+            let source = self.list[*s].as_ref();
+            let tool = source.tools().iter().find(|t| t.name == *name)?;
+            Some((source, tool))
+        })
+    }
     /// The tools a native voice session sees.
     pub fn tools(&self) -> impl Iterator<Item = &SourceTool> {
-        self.shown.iter().map(|&(s, t)| &self.list[s].tools()[t])
+        self.current().map(|(_, tool)| tool)
+    }
+    /// The tools typed chat sees: those the source says only read.
+    pub fn read_only_tools(&self) -> impl Iterator<Item = &SourceTool> {
+        self.tools().filter(|tool| tool.read_only)
     }
     /// The same tools as the interface shows them: under the source's
     /// name with a generic icon.
     pub fn display(&self) -> impl Iterator<Item = (&SourceTool, &str, &'static str)> {
-        self.shown.iter().map(|&(s, t)| {
-            let source = self.list[s].as_ref();
-            (&source.tools()[t], source.name(), "wrench")
-        })
+        self.current()
+            .map(|(source, tool)| (tool, source.name(), "wrench"))
     }
     fn find(&self, name: &str) -> Option<(&dyn Source, &SourceTool)> {
-        self.shown.iter().find_map(|&(s, t)| {
-            let source = self.list[s].as_ref();
-            let tool = &source.tools()[t];
-            (tool.name == name).then_some((source, tool))
-        })
+        self.current().find(|(_, tool)| tool.name == name)
     }
     pub fn has(&self, name: &str) -> bool {
         self.find(name).is_some()
@@ -186,6 +214,14 @@ impl Sources {
 }
 
 static SOURCES: OnceLock<Sources> = OnceLock::new();
+/// The local sources plus the tenant's remote ones, once the tenant has
+/// any. shortcut: each publish leaks the previous registry, because a voice
+/// session may still hold it; a publish happens only at start, on a
+/// settings refresh and after a sign-in.
+static PUBLISHED: Mutex<Option<&'static Sources>> = Mutex::new(None);
+fn published() -> Option<&'static Sources> {
+    *PUBLISHED.lock().unwrap()
+}
 /// Unit tests see none, so no test depends on what this computer has.
 fn find() -> Sources {
     if cfg!(test) {
@@ -197,12 +233,18 @@ fn find() -> Sources {
 /// The sources this process found. Discovery runs once, on first use,
 /// and this waits for it.
 pub fn installed() -> &'static Sources {
-    SOURCES.get_or_init(find)
+    published().unwrap_or_else(|| SOURCES.get_or_init(find))
 }
 /// The sources if discovery is done, else none. Never waits: the
 /// interface renders before the MCP servers answer.
 pub fn ready() -> &'static Sources {
-    ready_in(&SOURCES)
+    published().unwrap_or_else(|| ready_in(&SOURCES))
+}
+/// Use `remote` as the tenant's sources from now on, beside the local
+/// ones. Waits for local discovery.
+pub fn use_remote(remote: Vec<Arc<dyn Source>>) {
+    let next = SOURCES.get_or_init(find).with_remote(remote);
+    *PUBLISHED.lock().unwrap() = Some(Box::leak(Box::new(next)));
 }
 /// Start discovery on its own thread; `done` runs when it is over.
 pub fn warm_up(done: impl FnOnce() + Send + 'static) {
@@ -448,6 +490,7 @@ mod tests {
                 "state":{"type":"string","enum":["done","working"]}
             },"required":["text"],"additionalProperties":false}),
             irreversible,
+            read_only: !irreversible,
         }
     }
     fn fake(tools: Vec<SourceTool>, answer: Value) -> Box<Fake> {
@@ -471,6 +514,70 @@ mod tests {
     fn no_source_adds_no_tools() {
         assert_eq!(Sources::none().tools().count(), 0);
         assert!(!Sources::none().has("status"));
+    }
+
+    #[test]
+    fn remote_sources_replace_the_old_remote_ones_and_never_a_local_one() {
+        let local = Sources::new(vec![fake(vec![tool("look", false)], json!({}))]);
+        let remote = |names: &[&str]| -> Vec<Arc<dyn Source>> {
+            let tools = names.iter().map(|n| tool(n, false)).collect();
+            vec![Arc::from(fake(tools, json!({})) as Box<dyn Source>)]
+        };
+        let first = local.with_remote(remote(&["look", "panel_leads"]));
+        assert_eq!(names(&first), ["look", "panel_leads"]);
+        let second = first.with_remote(remote(&["panel_lead"]));
+        assert_eq!(names(&second), ["look", "panel_lead"]);
+    }
+
+    /// A source whose tool list can change after it is published, as a
+    /// remote one does when it lists again.
+    struct Relisting(Mutex<&'static [SourceTool]>, Mutex<Vec<String>>);
+    impl Source for Relisting {
+        fn name(&self) -> &str {
+            "panel"
+        }
+        fn tools(&self) -> &[SourceTool] {
+            *self.0.lock().unwrap()
+        }
+        fn ask(&self, tool: &str, _: &Value) -> Ask {
+            Ask {
+                label: tool.into(),
+                details: String::new(),
+            }
+        }
+        fn call<'a>(&'a self, tool: &'a str, _: Value) -> BoxFuture<'a, Result<Value>> {
+            self.1.lock().unwrap().push(tool.into());
+            Box::pin(async { Ok(json!({"text":"ok"})) })
+        }
+    }
+
+    #[test]
+    fn a_published_registry_follows_a_shorter_reordered_listing() {
+        let leak = |t: Vec<SourceTool>| -> &'static [SourceTool] { Box::leak(t.into()) };
+        let first = leak(vec![
+            tool("panel_read", false),
+            tool("panel_other", false),
+            tool("panel_write", true),
+        ]);
+        let source = Arc::new(Relisting(Mutex::new(first), Mutex::default()));
+        let s = Sources::none().with_remote(vec![source.clone() as Arc<dyn Source>]);
+        assert_eq!(names(&s), ["panel_read", "panel_other", "panel_write"]);
+        // Listed again: shorter, and the write tool now comes first.
+        *source.0.lock().unwrap() =
+            leak(vec![tool("panel_write", true), tool("panel_read", false)]);
+        assert_eq!(names(&s), ["panel_read", "panel_write"]);
+        assert_eq!(s.display().count(), 2);
+        assert!(!s.has("panel_other"));
+        let args = json!({"text":"hi"});
+        let approver = yes();
+        block(s.call("panel_read", args.clone(), &Redactor::default(), &approver)).unwrap();
+        assert!(
+            approver.1.lock().unwrap().is_empty(),
+            "the read asks no card"
+        );
+        block(s.call("panel_write", args, &Redactor::default(), &approver)).unwrap();
+        assert_eq!(approver.1.lock().unwrap().len(), 1, "the write asks");
+        assert_eq!(*source.1.lock().unwrap(), ["panel_read", "panel_write"]);
     }
 
     #[test]

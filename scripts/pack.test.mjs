@@ -84,3 +84,36 @@ test('The app build rejects an unknown pack before doing any work', mac, async (
   await assert.rejects(run('bash', ['scripts/build-macos-app.sh', '--pack', 'absent']), /Unknown pack/)
   await assert.rejects(run('bash', ['scripts/build-macos-app.sh', '--pack']), /Usage:/)
 })
+
+test('A tenant pack carries its tenant and admin; a plain pack has neither', async (t) => {
+  const myra = await loadPack('myra')
+  assert.equal(myra.productName, 'Myra Agent')
+  assert.equal(myra.identifier, 'com.semroi.myra-agent')
+  assert.equal(myra.tenant, 'myra-dental')
+  assert.equal(myra.admin, 'http://127.0.0.1:8787')
+  for (const id of ['hover', 'sohi']) {
+    const plain = await loadPack(id)
+    assert.equal(plain.tenant, null)
+    assert.equal(plain.admin, null)
+  }
+  // A scratch pack beside the real ones, removed after the test.
+  const dir = new URL('../packs/zz-tenant-test/', import.meta.url)
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await mkdir(dir)
+  const write = (fields) =>
+    writeFile(new URL('pack.json', dir), JSON.stringify({ productName: 'Test', identifier: 'a.b', ...fields }))
+  for (const tenant of ['Myra', 'a b', '../x', '', 'x'.repeat(41), 7]) {
+    await write({ tenant, admin: 'https://admin.example' })
+    await assert.rejects(loadPack('zz-tenant-test'), /Invalid tenant/, String(tenant))
+  }
+  for (const admin of ['http://admin.example', 'ftp://127.0.0.1', 'https://', 'not a url', 'http://127.0.0.1.evil']) {
+    await write({ tenant: 'x', admin })
+    await assert.rejects(loadPack('zz-tenant-test'), /Invalid admin/, admin)
+  }
+  await write({ tenant: 'x' })
+  await assert.rejects(loadPack('zz-tenant-test'), /Invalid admin/)
+  await write({ admin: 'https://admin.example' })
+  await assert.rejects(loadPack('zz-tenant-test'), /Invalid tenant/)
+  await write({ tenant: 'x', admin: 'https://admin.example/' })
+  assert.equal((await loadPack('zz-tenant-test')).admin, 'https://admin.example')
+})

@@ -37,6 +37,8 @@ pub enum Kind {
     Integer,
     /// A number the handler checks itself.
     Number,
+    /// WhatsApp messages: a list of `{chat, text}` the handler checks itself.
+    Messages,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -464,6 +466,21 @@ pub const CATALOGUE: &[Tool] = &[
         }),
         mcp: None,
     },
+    Tool {
+        name: "whatsapp_follow_up_list",
+        display: shows("WhatsApp follow-ups", "chat-circle-text"),
+        irreversible: true,
+        voice: Some(Voice {
+            reach: Reach::Native,
+            description: "Only when the user asks to send a list of WhatsApp follow-up messages and this clinic allows it. Give each patient's chat name exactly as WhatsApp shows it and the exact message, one line each. The user approves the whole list on one card; this call approves nothing.",
+            params: &[need("items", Kind::Messages)],
+            run: follow_ups,
+            summary: Summary::Raw,
+            listed: None,
+            realtime: Realtime::NONE,
+        }),
+        mcp: None,
+    },
 ];
 
 const fn client_count(catalogue: &[Tool]) -> usize {
@@ -512,6 +529,13 @@ fn voices(catalogue: &[Tool]) -> impl Iterator<Item = (&Tool, &Voice)> {
         .iter()
         .filter_map(|tool| tool.voice.as_ref().map(|voice| (tool, voice)))
 }
+/// WhatsApp mode C's list tool.
+const FOLLOW_UPS: &str = "whatsapp_follow_up_list";
+/// Whether a model or the interface is shown `tool`: the list tool only in a
+/// tenant build. A call still refuses unless the tenant allows mode C.
+fn offered(tool: &Tool) -> bool {
+    tool.name != FOLLOW_UPS || crate::brand::TENANT.is_some()
+}
 fn clients(catalogue: &[Tool]) -> impl Iterator<Item = (&Tool, &Voice)> {
     voices(catalogue).filter(|(_, voice)| voice.reach == Reach::Voice)
 }
@@ -527,6 +551,9 @@ fn schema_property(kind: Kind) -> Value {
         Kind::Count(min, max) => json!({"type":"integer","minimum":min,"maximum":max}),
         Kind::Integer => json!({"type":"integer"}),
         Kind::Number => json!({"type":"number"}),
+        Kind::Messages => json!({"type":"array","items":{"type":"object",
+            "properties":{"chat":{"type":"string"},"text":{"type":"string"}},
+            "required":["chat","text"],"additionalProperties":false}}),
     }
 }
 /// A JSON Schema object. Fish strict mode needs `required` even when empty.
@@ -554,6 +581,9 @@ fn gemini(tool: &Tool, voice: &Voice) -> Value {
             Kind::Choice(words) => json!({"type":"STRING","enum":words}),
             Kind::Count(..) | Kind::Integer => json!({"type":"INTEGER"}),
             Kind::Number => json!({"type":"NUMBER"}),
+            Kind::Messages => json!({"type":"ARRAY","items":{"type":"OBJECT",
+                "properties":{"chat":{"type":"STRING"},"text":{"type":"STRING"}},
+                "required":["chat","text"]}}),
         };
         properties.insert(p.name.into(), property);
     }
@@ -572,15 +602,27 @@ fn function(mut tool: Value) -> Value {
     tool["type"] = json!("function");
     let schema = &mut tool["parameters"];
     schema["type"] = json!("object");
-    if let Some(fields) = schema["properties"].as_object_mut() {
-        for prop in fields.values_mut() {
-            prop["type"] = json!(prop["type"]
+    lower(schema);
+    tool
+}
+/// Lower-case the type of every property, in list items too.
+fn lower(schema: &mut Value) {
+    let Some(fields) = schema["properties"].as_object_mut() else {
+        return;
+    };
+    for prop in fields.values_mut() {
+        prop["type"] = json!(prop["type"]
+            .as_str()
+            .unwrap_or("STRING")
+            .to_ascii_lowercase());
+        if let Some(items) = prop.get_mut("items") {
+            items["type"] = json!(items["type"]
                 .as_str()
-                .unwrap_or("STRING")
+                .unwrap_or("OBJECT")
                 .to_ascii_lowercase());
+            lower(items);
         }
     }
-    tool
 }
 
 /// Gemini Live: every voice tool. Bidi defaults to asynchronous tools. An
@@ -588,6 +630,7 @@ fn function(mut tool: Value) -> Value {
 /// wait for a verified local result before speaking.
 pub fn gemini_live(catalogue: &[Tool]) -> Vec<Value> {
     voices(catalogue)
+        .filter(|(tool, _)| offered(tool))
         .map(|(tool, voice)| {
             let mut declaration = gemini(tool, voice);
             declaration["behavior"] = json!("BLOCKING");
@@ -617,6 +660,7 @@ pub fn fish_tool(index: usize) -> Value {
 /// field spelling.
 pub fn realtime(catalogue: &[Tool]) -> Vec<Value> {
     voices(catalogue)
+        .filter(|(tool, _)| offered(tool))
         .map(|(tool, voice)| {
             let rt = voice.realtime;
             let mut declaration = gemini(tool, voice);
@@ -715,7 +759,7 @@ pub fn interface(catalogue: &[Tool], sources: &Sources) -> Vec<Value> {
         });
         json!({"name":name,"label":label,"icon":icon,"reach":reach})
     };
-    let own = catalogue.iter().map(|tool| {
+    let own = catalogue.iter().filter(|tool| offered(tool)).map(|tool| {
         let Display { label, icon } = tool.display;
         entry(tool.name, label, icon, tool.voice.map(|v| v.reach))
     });
@@ -797,6 +841,7 @@ fn valid_option(kind: Kind, value: &Value) -> bool {
         Kind::Count(min, max) => value.as_u64().is_some_and(|n| (min..=max).contains(&n)),
         Kind::Integer => value.is_i64() || value.is_u64(),
         Kind::Number => value.is_number(),
+        Kind::Messages => value.is_array(),
     }
 }
 /// Check arguments against a schema and return the request text, or ""
@@ -873,7 +918,9 @@ async fn voice_tool_from(
     sources: &Sources,
 ) -> Result<Value> {
     let voice = voices(CATALOGUE)
-        .find(|(tool, voice)| tool.name == name && (native || voice.reach == Reach::Voice))
+        .find(|(tool, voice)| {
+            tool.name == name && offered(tool) && (native || voice.reach == Reach::Voice)
+        })
         .map(|(_, voice)| voice);
     match voice {
         Some(voice) => run_voice(rt, voice, args, Some(chat)).await,
@@ -1053,6 +1100,15 @@ fn desktop<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> 
                     .await
             }
         }
+    })
+}
+fn follow_ups<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
+    Box::pin(async move {
+        let list = r.args.as_object().filter(|a| a.len() == 1);
+        let items = list
+            .and_then(|a| serde_json::from_value(a.get("items")?.clone()).ok())
+            .context("Invalid follow-up list")?;
+        rt.start_list(items).await
     })
 }
 fn image<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
@@ -1390,6 +1446,7 @@ mod tests {
                 ("generate_image", Reach::Native, Summary::Raw),
                 ("control_app_ui", Reach::Native, Summary::Raw),
                 ("control_studio", Reach::Native, Summary::Raw),
+                ("whatsapp_follow_up_list", Reach::Native, Summary::Raw),
             ]
         );
         let gates: Vec<_> = CATALOGUE
@@ -1410,7 +1467,14 @@ mod tests {
             .filter(|t| t.irreversible)
             .map(|t| t.name)
             .collect();
-        assert_eq!(irreversible, ["run_desktop_task", "forget_memory"]);
+        assert_eq!(
+            irreversible,
+            [
+                "run_desktop_task",
+                "forget_memory",
+                "whatsapp_follow_up_list"
+            ]
+        );
         let fish_names: Vec<_> = fish(CATALOGUE).iter().map(|t| t["name"].clone()).collect();
         let tuple_names: Vec<_> = TOOLS.iter().map(|t| json!(t.0)).collect();
         assert_eq!(fish_names, tuple_names);
@@ -1500,6 +1564,7 @@ mod tests {
                 "limit":{"type":"integer","minimum":1,"maximum":5}
             },"required":["session"],"additionalProperties":false}),
             irreversible: false,
+            read_only: false,
         };
         Sources::new(vec![Box::new(Peek(vec![tool]))])
     }
@@ -1542,7 +1607,10 @@ mod tests {
     #[test]
     fn the_interface_lists_source_tools_under_their_source_name() {
         let tools = interface(CATALOGUE, &peek());
-        assert_eq!(tools.len(), CATALOGUE.len() + 1);
+        assert_eq!(
+            tools.len(),
+            CATALOGUE.iter().filter(|t| offered(t)).count() + 1
+        );
         assert_eq!(
             tools.last().unwrap(),
             &json!({"name":"orca_peek","label":"Peek","icon":"wrench","reach":"native"})
@@ -1621,6 +1689,7 @@ mod tests {
                 schema: json!({"type":"object","properties":{"text":{"type":"string"}},
                     "required":["text"],"additionalProperties":false}),
                 irreversible: true,
+                read_only: false,
             };
             let sources = Sources::new(vec![Box::new(Post(vec![tool], Arc::clone(&runs)))]);
             let chat = Mutex::default();
@@ -1772,6 +1841,112 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.to_string(), "Unknown local tool");
+    }
+
+    /// Mode C's list reaches native voice only: no MCP face, no Fish,
+    /// Duplex or bridge client, and outside mode C it refuses before any card.
+    #[tokio::test]
+    async fn the_follow_up_list_is_native_voice_only_and_needs_mode_c() {
+        use crate::{grant, tenant::TenantSettings};
+        let name = "whatsapp_follow_up_list";
+        let tool = CATALOGUE.iter().find(|t| t.name == name).unwrap();
+        assert!(tool.mcp.is_none());
+        let every = Access {
+            desktop: true,
+            research: true,
+        };
+        assert!(!names(&mcp(CATALOGUE, every)).contains(&name));
+        let call = json!({"name":name,"arguments":{"items":[{"chat":"A","text":"B"}]}});
+        assert!(McpCall::parse(&call, every).is_err());
+        assert!(client(name).is_none(), "not a Fish, Duplex or bridge tool");
+        // Declared only in a tenant build, as a list of {chat, text}.
+        let declared = |tools: Vec<Value>| tools.iter().any(|t| t["name"] == name);
+        let tenant = crate::brand::TENANT.is_some();
+        assert_eq!(declared(gemini_live(CATALOGUE)), tenant);
+        assert_eq!(declared(realtime(CATALOGUE)), tenant);
+        assert_eq!(declared(interface(CATALOGUE, &Sources::none())), tenant);
+        let items =
+            &gemini(tool, tool.voice.as_ref().unwrap())["parameters"]["properties"]["items"];
+        assert_eq!(items["items"]["required"], json!(["chat", "text"]));
+        assert_eq!(
+            function(gemini(tool, tool.voice.as_ref().unwrap()))["parameters"]["properties"]
+                ["items"]["items"]["properties"]["text"]["type"],
+            "string"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = || {
+            Runtime::new(
+                dir.path().into(),
+                std::sync::Arc::new(crate::platform::Native),
+                Default::default(),
+                crate::settings::Prefs {
+                    screen: true,
+                    ..Default::default()
+                },
+                std::sync::Arc::new(crate::engine::Network),
+                std::sync::Arc::new(|_, _| {}),
+            )
+            .unwrap()
+        };
+        let chat = Mutex::default();
+        let list = || json!({"items":[{"chat":"Ayşe Yılmaz","text":"Merhaba"}]});
+        // Dispatch: refused by name wherever the tool is not offered (a
+        // build without a tenant) and from any session that is not native.
+        let rt = runtime().shared();
+        *rt.mode.lock().unwrap() = crate::model::Mode::Drive;
+        let dispatched = |native: bool| {
+            let (rt, chat) = (&*rt, &chat);
+            async move {
+                voice_tool_from(rt, name, list(), chat, native, &Sources::none())
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+        };
+        assert_eq!(dispatched(false).await.unwrap_err(), "Unknown local tool");
+        if !offered(tool) {
+            assert_eq!(dispatched(true).await.unwrap_err(), "Unknown local tool");
+        }
+        // The handler, as a tenant build dispatches it.
+        let handler = tool.voice.as_ref().unwrap().run;
+        let call = |rt: &'static Runtime, args: Value| async move {
+            handler(
+                rt,
+                Request {
+                    input: "",
+                    args,
+                    chat: None,
+                },
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+        };
+        let rt: &'static Runtime = Box::leak(Box::new(rt));
+        // A runtime the shell did not share cannot start a list run.
+        let unwired: &'static Runtime = Box::leak(Box::new(runtime()));
+        assert_eq!(call(unwired, list()).await, grant::NOT_WIRED);
+        // No tenant, then a tenant without mode C.
+        assert_eq!(call(rt, list()).await, grant::NO_LIST);
+        let mut t = TenantSettings::safe("myra-dental");
+        t.permissions.patient_text = true;
+        t.permissions.whatsapp.send_each = true;
+        t.permissions.whatsapp.daily_cap = 15;
+        rt.set_tenant(Some(std::sync::Arc::new(t.clone())));
+        assert_eq!(call(rt, list()).await, grant::NO_LIST);
+        t.permissions.whatsapp.send_list = true;
+        t.permissions.patient_text = false;
+        rt.set_tenant(Some(std::sync::Arc::new(t.clone())));
+        assert_eq!(call(rt, list()).await, crate::tenant::NO_PATIENT_TEXT);
+        // Mode C on: the call reaches the list's own checks.
+        t.permissions.patient_text = true;
+        rt.set_tenant(Some(std::sync::Arc::new(t)));
+        assert_eq!(call(rt, json!({"items":[]})).await, grant::EMPTY);
+        assert_eq!(
+            call(rt, json!({"items":[{"chat":"A"}]})).await,
+            "Invalid follow-up list"
+        );
+        assert!(rt.card().is_none(), "the tool call approves nothing");
     }
 
     #[test]

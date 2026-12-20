@@ -598,7 +598,7 @@ impl Run<'_> {
                 ),
                 "The requested target wasn’t confirmed. No input sent."
             );
-            let action = Action::resolve(view, &step, &pick)?;
+            let mut action = Action::resolve(view, &step, &pick)?;
             // Do not count waits or summaries as actions. Prevent the same input
             // being sent twice, even across cosmetic page changes or new model IDs.
             let key = signature((
@@ -613,9 +613,12 @@ impl Run<'_> {
                 actions.insert(key) || repeatable,
                 "Already sent this action once. I stopped before repeating it."
             );
+            let planned = action.clone();
             let result = self
-                .execute_agent_action(c, &mut f, &step, &pick, &action)
+                .execute_agent_action(c, &mut f, &step, &pick, &mut action)
                 .await?;
+            // A WhatsApp draft: typed, and never sent.
+            let drafted = action != planned;
             if let Some(preview) = result {
                 return Ok(preview);
             }
@@ -629,7 +632,12 @@ impl Run<'_> {
             waits = 0;
             expected = Some((f.window.pid, f.window.id));
             history.push(format!(
-                "Sent once: {}. {}",
+                "{}: {}. {}",
+                if drafted {
+                    "Typed once as a draft, not sent; do not press Send"
+                } else {
+                    "Sent once"
+                },
                 c.k.redactor.display(&action.label()),
                 if last_verified {
                     "Control changed."
@@ -690,11 +698,20 @@ impl Run<'_> {
         f: &mut Frame,
         s: &Step,
         pick: &Pick,
-        action: &Action,
+        action: &mut Action,
     ) -> Result<Option<Value>> {
         let engine = self.engine;
         let start = Instant::now();
-        let verdict = guard::judge(f, s, pick, self.mode, self.origin, false);
+        let mut verdict = guard::judge(f, s, pick, self.mode, self.origin, false);
+        // A tenant's WhatsApp modes may refuse the step or reshape it (mode A
+        // types without Enter) and name the chat on its card.
+        let whatsapp = if !matches!(verdict, Verdict::Allow | Verdict::Confirm(_)) {
+            None
+        } else {
+            let window = f.window.clone();
+            self.whatsapp_card(&window, f, action, &mut verdict).await?
+        };
+        let action = &*action;
         let rect = action.target.rect;
         let title = c.k.redactor.display(&action.label());
         f.clocks.safety = elapsed(start);
@@ -716,7 +733,7 @@ impl Run<'_> {
         }
         engine.device.require_control()?;
         if let Verdict::Confirm(reason) = &verdict {
-            let card = Review {
+            let mut card = Review {
                 nonce: Uuid::new_v4().to_string(),
                 req_id: self.id.clone(),
                 label: title.clone(),
@@ -736,6 +753,10 @@ impl Run<'_> {
                 rect,
                 expires: review_expiry(),
             };
+            if let Some(whatsapp) = whatsapp {
+                crate::whatsapp::dress(&mut card, whatsapp, &c.k.redactor)
+                    .map_err(anyhow::Error::msg)?;
+            }
             self.log("review", &title, reason, Some(f), Some(pick), Some(rect))?;
             let waiting = Instant::now();
             self.review(card).await?;
@@ -776,6 +797,7 @@ impl Run<'_> {
             same,
             "The target moved or the screen changed. I discarded the action."
         );
+        self.kommo_same_page().await?;
         platform::validate(&latest, action, &engine.lock, self.ticket)?;
         self.check_drive_mode()?;
         f.clocks.safety += elapsed(start);
@@ -786,8 +808,11 @@ impl Run<'_> {
             action.clone(),
         );
         let start = Instant::now();
+        let window = latest.window.clone();
         tokio::task::spawn_blocking(move || dev.dispatch(&latest.window, &a, &lock, t)).await??;
+        self.list_dispatched();
         f.clocks.dispatch = elapsed(start);
+        self.kommo_typed(&window, action).await?;
         Ok(None)
     }
     async fn verify_agent_action(

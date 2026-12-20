@@ -92,6 +92,21 @@ impl Run<'_> {
         {
             verdict = Verdict::Confirm("Review the proposed destination".into());
         }
+        // A tenant's prefilled WhatsApp link is a draft: a card, or a refusal.
+        let whatsapp = match (engine.tenant(), &step.open_url) {
+            (Some(t), Some(url)) if matches!(verdict, Verdict::Allow | Verdict::Confirm(_)) => {
+                Self::whatsapp_verdict(
+                    crate::whatsapp::url_gate(&t.permissions, url),
+                    &mut verdict,
+                )?
+            }
+            _ => None,
+        };
+        // Kommo: nothing opens over an unsaved change; a Kommo page gets a card.
+        let whatsapp = match self.kommo_leave(step.open_url.as_deref(), &mut verdict)? {
+            Some(card) => Some(card),
+            None => whatsapp,
+        };
         frame.clocks.safety = elapsed(start);
         let in_app = nav.browser.map(|b| format!(" in {b}")).unwrap_or_default();
         let display = self.display.as_ref().map(|d| d.id);
@@ -125,7 +140,7 @@ impl Run<'_> {
                 });
             }
             Verdict::Confirm(reason) => {
-                let card = Review {
+                let mut card = Review {
                     nonce: Uuid::new_v4().to_string(),
                     req_id: self.id.clone(),
                     label: proposal.clone(),
@@ -136,6 +151,10 @@ impl Run<'_> {
                     rect: frame.window.bounds,
                     expires: review_expiry(),
                 };
+                if let Some(whatsapp) = whatsapp {
+                    crate::whatsapp::dress(&mut card, whatsapp, &c.k.redactor)
+                        .map_err(anyhow::Error::msg)?;
+                }
                 self.log(
                     "review",
                     &proposal,

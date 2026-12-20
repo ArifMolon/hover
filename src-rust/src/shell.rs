@@ -8,6 +8,10 @@ use crate::{
     platform::{DesktopDriver, Native},
     providers, research,
     settings::{self, Speech},
+    sources::{
+        mcp_http::{AuthStatus, HttpMcp, Vault},
+        Source,
+    },
     voice::Voice,
     workspace,
 };
@@ -165,6 +169,70 @@ struct Desktop {
     shortcut: Mutex<String>,
     setup: tokio::sync::Mutex<()>,
     fish_voice_change: tokio::sync::Mutex<()>,
+    tenant: Option<Arc<crate::tenant::Tenant>>,
+    /// The tenant's remote MCP sources, as last built from its settings.
+    remote: Remote,
+}
+type Remote = Arc<Mutex<Vec<Arc<HttpMcp>>>>;
+
+/// Build the tenant's remote MCP sources from its settings in use, keeping
+/// one whose name and address did not change, connect the new or signed-out
+/// ones, and publish them beside the local sources. Each publish leaks the
+/// registry before it, so unless `always` (start, sign-in) it is skipped when
+/// the sources and their sign-in states did not change.
+async fn publish_remote(
+    tenant: &crate::tenant::Tenant,
+    remote: &Remote,
+    rt: &Arc<Runtime>,
+    always: bool,
+) {
+    // One at a time: a slow refresh must not publish over a newer sign-in.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
+    let settings = tenant.current().0;
+    let mut changed = always;
+    let list: Vec<Arc<HttpMcp>> = {
+        let old = remote.lock().unwrap();
+        let list: Vec<Arc<HttpMcp>> = settings
+            .sources
+            .iter()
+            .filter_map(|spec| {
+                let url = reqwest::Url::parse(&spec.url).ok()?;
+                let kept = old
+                    .iter()
+                    .find(|s| s.name() == spec.name && *s.url() == url);
+                Some(kept.cloned().unwrap_or_else(|| {
+                    let vault = Vault::for_source(&settings.tenant, &spec.name);
+                    let limits = crate::sources::mcp_http::Limits::default();
+                    Arc::new(HttpMcp::new(
+                        &spec.name,
+                        url,
+                        vault,
+                        settings::http(),
+                        limits,
+                    ))
+                }))
+            })
+            .collect();
+        changed |=
+            list.len() != old.len() || !list.iter().zip(old.iter()).all(|(a, b)| Arc::ptr_eq(a, b));
+        list
+    };
+    for source in &list {
+        let before = source.status();
+        if before != AuthStatus::SignedIn {
+            // The variant, not a refusal's text: a new wording is no new state.
+            let after = source.connect().await;
+            changed |= std::mem::discriminant(&after) != std::mem::discriminant(&before);
+        }
+    }
+    if changed {
+        *remote.lock().unwrap() = list.clone();
+        let shared = list.into_iter().map(|s| s as Arc<dyn Source>).collect();
+        let _ = tokio::task::spawn_blocking(move || crate::sources::use_remote(shared)).await;
+    }
+    // The tenant row shows each refresh, published or not.
+    rt.event("settings", rt.snapshot());
 }
 fn show(app: &AppHandle, name: &str, focus: bool) {
     if name == "widget"
@@ -802,6 +870,30 @@ fn request_fish_voice(app: &AppHandle, id: &Value, text: &Value, item: Option<&s
     });
 }
 impl Desktop {
+    /// The tenant's status row: where its settings came from, and whether
+    /// each remote source is signed in.
+    fn tenant_status(&self) -> Value {
+        let Some(tenant) = &self.tenant else {
+            return Value::Null;
+        };
+        let sources: Vec<Value> = self
+            .remote
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                let (status, why) = match s.status() {
+                    AuthStatus::SignedIn => ("signed-in", None),
+                    AuthStatus::NeedsSignIn => ("needs-sign-in", None),
+                    AuthStatus::Refused(why) => ("refused", Some(why)),
+                };
+                json!({"name":s.name(),"status":status,"why":why})
+            })
+            .collect();
+        let mut status = tenant.status();
+        status["sources"] = json!(sources);
+        status
+    }
     async fn change_fish_voice(&self, app: &AppHandle, id: &str, next: &str) -> Result<Value> {
         ensure!(
             next.is_empty() || crate::fish::voice_model_id(next),
@@ -1395,6 +1487,26 @@ impl Desktop {
             _ if label != "console" => bail!("Open the console for this control"),
             "ui_ack" => rt.ui.ack(arg(&data, "reqId")?, data["acked"] == true)?,
             "history" => return Ok(json!(rt.store.history()?)),
+            "tenant" => return Ok(self.tenant_status()),
+            "tenant_sign_in" => {
+                let tenant = self.tenant.as_ref().context("This build has no tenant")?;
+                let name = arg(&data, "source")?;
+                let source = self
+                    .remote
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|s| s.name() == name)
+                    .cloned();
+                let source = source.context("No such source in the tenant's settings")?;
+                let device = rt.device.clone();
+                // Published either way: a sign-in that fails late may
+                // already have listed the tools again.
+                let signed = source.sign_in(|url| device.open_url(url)).await;
+                publish_remote(tenant, &self.remote, rt, true).await;
+                signed?;
+                return Ok(self.tenant_status());
+            }
             "clear" => rt.store.clear_journal()?,
             "prefs" | "key" | "reload_keys" | "auth_status" | "login" | "login_state"
             | "login_control" | "setup_guide" | "list_models" | "test_provider" => {
@@ -1640,6 +1752,7 @@ fn interruptible(op: &str) -> bool {
             | "login"
             | "auth_status"
             | "agent_verify"
+            | "tenant_sign_in"
             | "record_draft"
             | "run_taught_flow"
     )
@@ -1774,14 +1887,15 @@ fn startup(app: &AppHandle) -> Result<()> {
     }
     let device = Arc::new(Native);
     let h = app.clone();
-    let rt = Arc::new(Runtime::new(
+    let rt = Runtime::new(
         dir,
         device.clone(),
         keys,
         prefs,
         Arc::new(Network),
         Arc::new(move |kind, payload| display_event(&h, kind, payload)),
-    )?);
+    )?
+    .shared();
     rt.attach_catalog(app.clone());
     // The user's Honcho profile reaches the instructions once it arrives;
     // nothing waits for it.
@@ -1795,6 +1909,25 @@ fn startup(app: &AppHandle) -> Result<()> {
     // without their tools and gets them in a settings update.
     let warm = rt.clone();
     crate::sources::warm_up(move || warm.event("settings", warm.snapshot()));
+    // A tenant build asks its admin at start and every `tenant::REFRESH`,
+    // so a central switch-off reaches a running app; until the first answer
+    // the cache or safe defaults hold. Its remote MCP sources follow each answer.
+    let tenant = crate::tenant::Tenant::from_build().map(Arc::new);
+    let remote = Remote::default();
+    if let Some(tenant) = tenant.clone() {
+        rt.set_tenant(Some(tenant.current().0));
+        let (remote, rt) = (remote.clone(), rt.clone());
+        tauri::async_runtime::spawn(async move {
+            // The admin first: a slow source must not hold back a switch-off.
+            let mut first = true;
+            loop {
+                rt.refresh_tenant(&tenant).await;
+                publish_remote(&tenant, &remote, &rt, first).await;
+                first = false;
+                tokio::time::sleep(crate::tenant::REFRESH).await;
+            }
+        });
+    }
     let voice = Voice::default();
     let mut hotkey = String::new();
     // Option+Space is free on a stock Mac. On Windows Alt+Space is the system
@@ -1836,6 +1969,8 @@ fn startup(app: &AppHandle) -> Result<()> {
         setup: Default::default(),
         fish_voice_change: Default::default(),
         voice_workspace_widget: Default::default(),
+        tenant,
+        remote,
     });
     // Apply the interactive default before any webview reads its first snapshot.
     if std::env::var_os("REFLEXDESK_START_DRY_RUN").is_none() {
@@ -2256,6 +2391,8 @@ mod control_table {
         stop | console widget |
         studio | console | session network interruptible
         switch_chat | console widget |
+        tenant | console |
+        tenant_sign_in | console | interruptible
         taught_flows | console |
         test_provider | console | interruptible
         ui_ack | console |

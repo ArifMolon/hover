@@ -6,6 +6,12 @@ fn main() {
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Hover".into());
     println!("cargo:rustc-env=BRAND={brand}");
+    // A tenant pack's id and admin address; empty for a plain pack.
+    for key in ["HOVER_TENANT", "HOVER_ADMIN"] {
+        println!("cargo:rerun-if-env-changed={key}");
+        let value = std::env::var(key).unwrap_or_default();
+        println!("cargo:rustc-env={}={value}", &key[6..]);
+    }
     #[cfg(feature = "desktop")]
     tauri_build::build();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {

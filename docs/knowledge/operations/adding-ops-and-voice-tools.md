@@ -41,6 +41,8 @@ Taught flows kept `record` console-only: recording is started and reviewed on th
 3. Regenerate the golden file: `UPDATE_GOLDEN=1 cargo test --manifest-path src-rust/Cargo.toml the_rendered_formats_match_the_golden_file`, then read the fixture's diff; only your tool should appear.[^golden]
 4. Raise the counts: `bidi_tools_wait_for_results_and_opt_into_interrupt_cancellation` in `voice.rs` (`TOOLS.len() + N`) and `realtime_has_a_private_voice_and_typed_functions_without_a_key` in `voice/realtime.rs` (`tools.len()`).[^voice-rs][^realtime-rs]
 
+A tool only a tenant build may show (today `whatsapp_follow_up_list`) is filtered by `offered` in `tools.rs` (`brand::TENANT`), so a plain build's golden file and counts do not change; the `tools.rs` count test counts through `offered`, the voice counts stay plain-build numbers, and the tool's own test checks both brand states.[^tools-rs]
+
 A merge that adds a tool on both sides conflicts in `tools.rs` and the golden file; keep both handlers and regenerate the golden file rather than editing it by hand.
 
 [^shell-rs]: src-rust/src/shell.rs

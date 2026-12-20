@@ -76,6 +76,34 @@ export const forgetId = (cls) => JSON.parse(decodeURIComponent(cls.slice('forget
 export function consoleUI(ctx) {
   const { send, notify, protect, current, save } = ctx
   const config = connections(ctx)
+  // A tenant build's one status row: where its settings came from, how old they are,
+  // whether each panel source is signed in, and a Sign in button for the first that is not.
+  $('#connections').insertAdjacentHTML('afterbegin', '<p id="tenant-status" class="hint" role="status" hidden></p>')
+  async function showTenant() {
+    const s = await send('tenant')
+    if (!s) return
+    const from = { admin: 'Settings from the admin', cache: 'Saved settings', defaults: 'Built-in safe defaults' }
+    const auth = { 'signed-in': 'signed in', 'needs-sign-in': 'sign-in needed', refused: 'refused' }
+    const sources = (s.sources || []).map((x) => `${x.name}: ${auth[x.status]}${x.why ? ' (' + x.why + ')' : ''}`)
+    const out = (s.sources || []).find((x) => x.status !== 'signed-in')
+    const row = $('#tenant-status')
+    row.innerHTML =
+      safe([from[s.source], s.at && 'fetched ' + formatWhen(s.at), s.why, ...sources].filter(Boolean).join(' · ')) +
+      (out
+        ? ` <button type="button" class="soft" data-sign-in="${safe(out.name)}">Sign in to ${safe(out.name)}</button>`
+        : '')
+    row.hidden = false
+  }
+  // Clicks inside #connections skip the console's own handler, so the row has its own.
+  $('#tenant-status').onclick = (e) => {
+    const b = e.target.closest('button[data-sign-in]')
+    if (b)
+      protect(b, async () => {
+        notify('Finish the sign-in in your browser')
+        await send('tenant_sign_in', { source: b.dataset.signIn })
+        await showTenant()
+      })
+  }
   const editor = studio(ctx)
   const handoff = coding(ctx)
   const taught = taughtFlows(ctx)
@@ -183,6 +211,7 @@ export function consoleUI(ctx) {
     if (name === 'connections') {
       config.panel(panel || undefined)
       config.probe().catch((e) => notify(e, true))
+      showTenant().catch((e) => notify(e, true))
     }
     if (name === 'code' && proposal) handoff.received(goal, proposal)
     if (goal) {

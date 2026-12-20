@@ -1136,7 +1136,7 @@ function displayReview(card) {
   details.onclick = (e) => {
     if (e.isTrusted) expand(!context.classList.contains('expanded'))
   }
-  expand(!!card.details && /^(Type in |Drag )/.test(card.details))
+  expand(!!card.details && /^(Type in |Send in |Drag )/.test(card.details))
   $('#reason').textContent = plain(card.reason)
   $('#risk-score').textContent = Math.round(card.probability * 100) + '% risk'
   clearInterval(reviewTimer)
