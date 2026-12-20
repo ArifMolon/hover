@@ -3,7 +3,7 @@
 //! frontmatter `tags` and `aliases`, and body.
 use super::{
     bound::{Config, Found, Index, Limits},
-    cut, Access, Hit, MemorySource,
+    Access, Hit, MemorySource,
 };
 use anyhow::{bail, Result};
 use async_trait::async_trait;
@@ -16,8 +16,6 @@ const MAX_HITS: usize = 5;
 const FILES_PER_VAULT: usize = 2000;
 const FILE_BYTES: u64 = 256 * 1024;
 const VAULT_DEPTH: usize = 10;
-const BODY_CHARS: usize = 700;
-const LINE_CHARS: usize = 300;
 const READ_ONLY: &str = "Obsidian notes are read-only";
 const STOP: &[&str] = &[
     "the", "and", "for", "what", "how", "with", "about", "from", "that", "this", "are", "was",
@@ -119,7 +117,7 @@ fn search(notes: &[Note], query: &str) -> Vec<Hit> {
         .take(MAX_HITS)
         .map(|((head, body), note)| Hit {
             id: note.id.clone().into(),
-            body: cut(&describe(note, &terms), BODY_CHARS),
+            body: describe(note, &terms),
             at: note.at.clone(),
             score: (head * 100 + body) as f64,
             read_only: false,
@@ -128,7 +126,8 @@ fn search(notes: &[Note], query: &str) -> Vec<Hit> {
 }
 
 /// The vault, title and file, then the first of the lines with the most
-/// query words.
+/// query words. Nothing is cut here: the seam checks the whole text for
+/// secrets and injection, then cuts it.
 fn describe(note: &Note, terms: &[String]) -> String {
     let mut best = (0, "");
     for line in note.body.lines().map(str::trim) {
@@ -139,7 +138,7 @@ fn describe(note: &Note, terms: &[String]) -> String {
     }
     let mut text = format!("Vault {}: {}\nFile: {}", note.vault, note.title, note.path);
     if best.0 > 0 {
-        text += &format!("\n{}", cut(best.1, LINE_CHARS));
+        text += &format!("\n{}", best.1);
     }
     text
 }
@@ -226,7 +225,7 @@ fn read(vault: &Path, name: &str, file: &Path) -> Option<Note> {
 /// The YAML frontmatter and the rest. No frontmatter is an empty one.
 fn split_front(text: &str) -> (&str, &str) {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let Some(rest) = text.strip_prefix("---\n") else {
+    let Some(rest) = text.strip_prefix("---").filter(|r| r.starts_with('\n')) else {
         return ("", text);
     };
     match rest.find("\n---") {
@@ -238,13 +237,13 @@ fn split_front(text: &str) -> (&str, &str) {
     }
 }
 
-/// The text of the `tags` and `aliases` keys, inline or as a block list.
+/// The text of the `tags`, `tag`, `aliases` and `alias` keys, inline or as a block list.
 fn tags_and_aliases(front: &str) -> String {
     let mut wanted = false;
     let mut text = String::new();
     for line in front.lines() {
         if !line.starts_with([' ', '\t', '-']) {
-            let value = ["tags:", "aliases:"]
+            let value = ["tags:", "tag:", "aliases:", "alias:"]
                 .iter()
                 .find_map(|key| line.strip_prefix(key));
             wanted = value.is_some();
@@ -277,14 +276,15 @@ fn fnv(bytes: &[u8]) -> u32 {
     })
 }
 
-/// Characters an id may carry; anything else becomes `-`.
+/// Characters an id may carry; anything else becomes `_`. A `-` would turn
+/// a folder such as `Vault Drafts` into what the seam takes for a secret.
 fn plain(id: &str) -> String {
     id.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || "._/-".contains(c) {
                 c
             } else {
-                '-'
+                '_'
             }
         })
         .collect()
@@ -427,6 +427,38 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn linked_files_and_folders_are_not_read() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        vault(root.path(), "brain");
+        write(outside.path(), "secret.md", "walrus\n");
+        let link = |from: &str, to: &str| {
+            std::os::unix::fs::symlink(outside.path().join(from), root.path().join(to)).unwrap();
+        };
+        link("secret.md", "brain/file.md");
+        link("", "brain/folder");
+        assert_eq!(notes(root.path()).refresh(), 0);
+    }
+
+    #[tokio::test]
+    async fn empty_frontmatter_closes_at_once_and_singular_keys_count() {
+        let root = tempfile::tempdir().unwrap();
+        vault(root.path(), "brain");
+        write(
+            root.path(),
+            "brain/a.md",
+            "---\n---\nwalrus\n\n---\nlater\n",
+        );
+        write(root.path(), "brain/b.md", "---\ntag: okapi\n---\nText.\n");
+        write(root.path(), "brain/c.md", "---\nalias: tapir\n---\nText.\n");
+        let notes = notes(root.path());
+        for query in ["walrus", "okapi", "tapir"] {
+            assert_eq!(notes.recall(query).await.unwrap().len(), 1, "{query}");
+        }
+    }
+
     #[tokio::test]
     async fn turkish_capitals_match_small_letters() {
         let root = tempfile::tempdir().unwrap();
@@ -459,7 +491,7 @@ mod tests {
         assert_eq!(ids.len(), 5);
         for id in &ids {
             assert!(passes_the_guard(id), "{id}");
-            assert!(id.starts_with("my-brain/"), "{id}");
+            assert!(id.starts_with("my_brain/"), "{id}");
         }
         ids.sort_unstable();
         ids.dedup();
@@ -467,7 +499,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn caps_hold_for_files_bytes_hits_and_text() {
+    async fn caps_hold_for_files_bytes_and_hits() {
         let root = tempfile::tempdir().unwrap();
         vault(root.path(), "brain");
         for i in 0..=FILES_PER_VAULT {
@@ -481,14 +513,12 @@ mod tests {
         write(root.path(), "brain/big.md", &"a".repeat(limit + 1));
         write(root.path(), "brain/fits.md", &"a".repeat(limit));
         for i in 0..7 {
-            let line = format!("walrus {}\n", "ü".repeat(900));
-            write(root.path(), &format!("brain/{i}.md"), &line);
+            write(root.path(), &format!("brain/{i}.md"), "walrus\n");
         }
         let notes = notes(root.path());
         assert_eq!(notes.refresh(), 8);
         let hits = notes.recall("walrus").await.unwrap();
         assert_eq!(hits.len(), 5);
-        assert!(hits.iter().all(|h| h.body.chars().count() <= 701));
     }
 
     #[tokio::test]

@@ -3,7 +3,7 @@ use anyhow::{ensure, Result};
 use async_trait::async_trait;
 use reflexdesk::{
     engine::{Network, Runtime},
-    memory::{bound::Config, obsidian::Notes, Access, Hit, MemorySource},
+    memory::{bound::Config, obsidian::Notes, okf::Knowledge, Access, Hit, MemorySource},
     platform::{DesktopDriver, Native},
     settings::{Keys, Prefs},
 };
@@ -429,4 +429,77 @@ async fn the_recall_tool_asks_only_obsidian_notes_by_name() {
         )]
     );
     assert!(team.calls().is_empty());
+}
+
+fn put(root: &std::path::Path, file: &str, text: &str) {
+    let path = root.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// A vault and a bundle under `root`, read by the two real sources.
+async fn recall_files(root: &std::path::Path, source: &str) -> Value {
+    let (mut rt, _dir) = runtime();
+    let config = Config {
+        folders: vec![root.to_owned()],
+        ..Config::default()
+    };
+    let notes = Arc::new(Notes::new(config.clone()));
+    notes.refresh();
+    let knowledge = Arc::new(Knowledge::new(config));
+    knowledge.refresh();
+    rt.sources.add(notes).unwrap();
+    rt.sources.add(knowledge).unwrap();
+    rt.recall_memory("walrus", Some(source)).await.unwrap()
+}
+
+/// A source that cut a line or its reply before the seam's checks would
+/// let the first digits of the number through.
+#[tokio::test]
+async fn a_card_number_across_a_cut_never_reaches_the_reply() {
+    for (source, file, header) in [
+        ("notes", "brain/Card.md", "Vault brain: Card\nFile: "),
+        (
+            "knowledge",
+            "shop/docs/knowledge/card.md",
+            "Project shop: Card\nFile: ",
+        ),
+    ] {
+        // The number starts just before the 300th character of its line,
+        // then just before the 700th of the reply.
+        for in_reply in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            put(root.path(), "brain/.obsidian/app.json", "{}");
+            put(root.path(), "shop/docs/knowledge/index.md", "# Shop\n");
+            let path = root.path().join(file);
+            let before = if in_reply {
+                let head = format!("{header}{}\n", path.display());
+                690 - head.chars().count()
+            } else {
+                290
+            };
+            let filler = "x".repeat(before - "walrus  ".len());
+            let line = format!("walrus {filler} 4111 1111 1111 1111 end\n");
+            let title = if source == "knowledge" {
+                "---\ntitle: Card\n---\n"
+            } else {
+                ""
+            };
+            put(root.path(), file, &format!("{title}{line}"));
+            let reply = recall_files(root.path(), source).await;
+            assert!(
+                !reply.to_string().contains("4111"),
+                "{source} {in_reply}: {reply}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_folder_named_like_a_secret_word_is_still_recalled() {
+    let root = tempfile::tempdir().unwrap();
+    put(root.path(), "brain/.obsidian/app.json", "{}");
+    put(root.path(), "brain/Vault Drafts/x.md", "walrus\n");
+    let reply = recall_files(root.path(), "notes").await;
+    assert_eq!(bodies(&reply).len(), 1, "{reply}");
 }
