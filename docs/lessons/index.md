@@ -1,0 +1,14 @@
+---
+okf_version: "0.3"
+title: "Sohi lessons"
+description: "What broke while building Sohi, why it broke, and what to do instead: one short lesson per incident."
+---
+
+# Lessons
+
+One line per lesson, matching its `description`.
+
+- [fish-agent-fixed-instructions.md](fish-agent-fixed-instructions.md): Honcho profile summary leaked into the stored Fish agent prompt; keep the stored prompt fixed and override per session.
+- [linked-worktree-duplicate-bundles.md](linked-worktree-duplicate-bundles.md): Bound-folder scanning indexed duplicate OKF bundles inside linked git worktrees; skip `.git/worktrees/` targets while keeping `.git/modules/` submodules.
+- [memory-check-before-cut.md](memory-check-before-cut.md): Memory sources truncated text before the seam checked secrets, letting partial card numbers pass; return whole text and check before cutting at the seam.
+- [source-ids-skip-card-redaction.md](source-ids-skip-card-redaction.md): Card-number regex masked UUID tool-source ids; mark id fields with `x-id: true` / `id_keys()` while still refusing saved secrets.

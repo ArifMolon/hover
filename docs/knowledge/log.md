@@ -1,0 +1,5 @@
+# Change log
+
+## 2026-12-20
+
+- Bootstrapped the OKF v0.3 `docs/knowledge/` bundle covering architecture overview, brand packs, execution providers, tool catalogue and sources, memory sources, and checks/workflow, grounded in the code on `main`.
