@@ -121,15 +121,12 @@ impl MemorySource for Honcho {
         Access::ReadWrite
     }
     /// An empty query lists nothing. A server that is down, slow or answers
-    /// badly gives no hits and one log line, never an error.
+    /// badly is an error; the seam turns it into no hits for a plain recall.
     async fn recall(&self, query: &str) -> Result<Vec<Hit>> {
         if query.trim().is_empty() {
             return Ok(vec![]);
         }
-        Ok(self.query(query).await.unwrap_or_else(|e| {
-            eprintln!("Honcho recall failed: {e}");
-            vec![]
-        }))
+        self.query(query).await
     }
     /// A conclusion the configured peer holds about itself.
     async fn save(&self, text: &str) -> Result<Value> {
@@ -439,7 +436,7 @@ mod tests {
         let server = fake::serve(SIX, Duration::from_secs(5)).await;
         let honcho = Honcho::with_limit(config(&server.url), Duration::from_millis(200));
         let start = Instant::now();
-        assert!(honcho.recall("tea").await.unwrap().is_empty());
+        assert!(honcho.recall("tea").await.is_err());
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "{:?}",
@@ -447,16 +444,18 @@ mod tests {
         );
     }
 
+    /// The seam turns the error into no hits for a plain recall
+    /// (`tests/memory.rs`, `a_honcho_that_is_down_leaves_the_local_answer`).
     #[tokio::test]
-    async fn a_server_that_is_down_or_answers_badly_gives_no_hits() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let down = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
-        let honcho = Honcho::new(config(&down));
-        assert!(honcho.recall("tea").await.unwrap().is_empty());
+    async fn a_server_that_is_down_or_answers_badly_is_an_error() {
+        let honcho = Honcho::new(config(&down()));
+        assert!(honcho.recall("tea").await.is_err());
         let server = fake::serve(r#"{"detail":"no"}"#, Duration::ZERO).await;
         let honcho = Honcho::new(config(&server.url));
-        assert!(honcho.recall("tea").await.unwrap().is_empty());
+        assert!(honcho.recall("tea").await.is_err());
+        let server = fake::serve_status(500, SIX, Duration::ZERO).await;
+        let honcho = Honcho::new(config(&server.url));
+        assert!(honcho.recall("tea").await.is_err());
     }
 
     #[tokio::test]
