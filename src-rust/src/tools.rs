@@ -1388,6 +1388,100 @@ mod tests {
         );
     }
 
+    /// A source with one irreversible tool that counts its runs.
+    struct Post(
+        Vec<SourceTool>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    );
+    impl crate::sources::Source for Post {
+        fn name(&self) -> &str {
+            "Post"
+        }
+        fn tools(&self) -> &[SourceTool] {
+            &self.0
+        }
+        fn ask(&self, _: &str, args: &Value) -> crate::sources::Ask {
+            crate::sources::Ask {
+                label: "Post a note".into(),
+                details: args["text"].as_str().unwrap_or_default().into(),
+            }
+        }
+        fn call<'a>(&'a self, _: &'a str, _: Value) -> BoxFuture<'a, Result<Value>> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(json!({"posted":true})) })
+        }
+    }
+
+    /// The glue from dispatch to the confirmation card: the source runs
+    /// once after an approval, and never after a refusal or a stop.
+    #[tokio::test]
+    async fn an_irreversible_source_call_runs_only_after_the_card_is_approved() {
+        use std::sync::{atomic::Ordering, Arc};
+        // Some(allow) answers the card; None stops Hover while it is open.
+        for answer in [Some(true), Some(false), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let rt = Runtime::new(
+                dir.path().into(),
+                Arc::new(crate::platform::Native),
+                Default::default(),
+                Default::default(),
+                Arc::new(crate::engine::Network),
+                Arc::new(|_, _| {}),
+            )
+            .unwrap();
+            let runs = Arc::default();
+            let tool = SourceTool {
+                name: "post_note".into(),
+                description: "Post a note.".into(),
+                schema: json!({"type":"object","properties":{"text":{"type":"string"}},
+                    "required":["text"],"additionalProperties":false}),
+                irreversible: true,
+            };
+            let sources = Sources::new(vec![Box::new(Post(vec![tool], Arc::clone(&runs)))]);
+            let chat = Mutex::default();
+            let user = async {
+                let card = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    loop {
+                        if let Some(card) = rt.card() {
+                            break card;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .expect("the call must open a confirmation card");
+                assert_eq!(
+                    (card.label.as_str(), card.details.as_str()),
+                    ("Post a note", "hi")
+                );
+                assert_eq!(runs.load(Ordering::SeqCst), 0, "ran before the answer");
+                match answer {
+                    Some(allow) => rt.respond(&card.nonce, allow).unwrap(),
+                    None => rt.stop(),
+                }
+            };
+            let (out, ()) = tokio::join!(
+                voice_tool_from(
+                    &rt,
+                    "post_note",
+                    json!({"text":"hi"}),
+                    &chat,
+                    true,
+                    &sources
+                ),
+                user
+            );
+            let out = out.unwrap();
+            let ran = runs.load(Ordering::SeqCst);
+            if answer == Some(true) {
+                assert_eq!((ran, &out["posted"]), (1, &json!(true)));
+            } else {
+                assert_eq!((ran, &out["declined"]), (0, &json!(true)), "{answer:?}");
+            }
+            assert_eq!(rt.lock.state(), "idle");
+        }
+    }
+
     #[tokio::test]
     async fn a_source_tool_is_called_only_from_a_native_session_and_its_text_is_guarded() {
         let dir = tempfile::tempdir().unwrap();
