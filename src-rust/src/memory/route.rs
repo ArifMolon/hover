@@ -360,6 +360,13 @@ static SAVE_TO_HONCHO: LazyLock<Regex> = LazyLock::new(|| {
         r"[,;]?\s*(?:and |also )?(?:honcho'?(?:ya|ye)? da kaydet\w*|save (?:it |this |that |a summary )?(?:to|in) honcho(?: too| as well)?)",
     )
 });
+/// The same phrase in the words as said (any case, either apostrophe).
+static SAVE_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
+    re(&format!(
+        "(?i){}",
+        SAVE_TO_HONCHO.as_str().replace('\'', "['’]")
+    ))
+});
 static HONCHO: LazyLock<Regex> = LazyLock::new(|| re(r"\bhoncho"));
 static KNOWLEDGE: LazyLock<Regex> = LazyLock::new(|| {
     re(
@@ -704,6 +711,8 @@ pub fn rules(text: &str, ctx: &Context) -> Verdict {
             if op == Op::Read {
                 if save_after.is_some() && owner != Owner::Honcho {
                     route.then_save = Some(Owner::Honcho);
+                    // Search for what was asked, not for the save phrase.
+                    route.payload = payload(&SAVE_PHRASE.replace(text, ""));
                 }
                 if owner == Owner::Honcho && rule == "preference" && CONTENT.is_match(&rest) {
                     route.also_read = Some(Owner::Notes);

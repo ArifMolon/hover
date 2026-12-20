@@ -4,7 +4,7 @@
 //! route asks to keep is summarised and saved after the answer. Forgets and
 //! refusals keep their old paths for now.
 use super::route::{
-    decide, lang, policy, rules, By, Classifier, Context, Lang, Op, Owner, Route, Verdict,
+    decide, fold, lang, policy, rules, By, Classifier, Context, Lang, Op, Owner, Route, Verdict,
 };
 use super::{cut, interleave, Access, Hit, MemorySource};
 use crate::{engine::Runtime, guard};
@@ -114,6 +114,26 @@ fn summary(hits: &[Hit], date: &str) -> Option<String> {
     Some(cut(&format!("{head}\n{}", lines.join("\n")), SUMMARY_CHARS))
 }
 
+/// The project a knowledge hit belongs to, from its "Project <name>:" line.
+fn project_of(hit: &Hit) -> Option<&str> {
+    let first = hit.body.lines().next()?;
+    Some(first.strip_prefix("Project ")?.split_once(": ")?.0)
+}
+
+/// Whether the words name the project: its words, in order, among theirs
+/// ("Proje A'da" names `A` and `Proje A`).
+fn names_project(said: &str, project: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        fold(text)
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (said, project) = (words(said), words(project));
+    !project.is_empty() && said.windows(project.len()).any(|w| w == project.as_slice())
+}
+
 /// Today in local time, as `YYYY-MM-DD`.
 fn today() -> String {
     let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
@@ -218,7 +238,29 @@ impl Runtime {
         };
         // Row 60: after the answer, a summary of it goes to the target with
         // no card, and the reply says it was saved or where it fell back.
+        // Only the project the words name is answered and summarised.
         let tr = lang(said) == Lang::Tr;
+        let mut matches = matches;
+        let named = |hit: &Hit| project_of(hit).is_some_and(|p| names_project(said, p));
+        if matches.iter().any(named) {
+            matches.retain(named);
+        } else if !matches.is_empty() {
+            shown["then_save"] = json!({"owner":target.name(),"saved":false});
+            let message = if tr {
+                format!(
+                    "{} sonuç buldum. Hangi projeye ait olduklarını bilemedim, {} bir şey kaydetmedim.",
+                    matches.len(),
+                    shown_in(target).1
+                )
+            } else {
+                format!(
+                    "Found {} matches. I could not tell which project they belong to, so nothing was saved to {}.",
+                    matches.len(),
+                    shown_in(target).0
+                )
+            };
+            return Ok(json!({"matches":matches,"message":message,"route":shown}));
+        }
         let Some(text) = summary(&matches, &today()) else {
             shown["then_save"] = json!({"owner":target.name(),"saved":false});
             let message = if tr {

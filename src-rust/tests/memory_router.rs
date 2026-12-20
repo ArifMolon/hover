@@ -1434,8 +1434,8 @@ async fn row_60_typed_with_honcho_down_keeps_the_summary_locally_and_traces_both
     );
 }
 
-/// A long read is cut to about 600 characters; a read that finds nothing
-/// saves nothing and says so.
+/// A long read is cut to about 600 characters and keeps only the named
+/// project; a read that finds nothing saves nothing and says so.
 #[tokio::test]
 async fn row_60_summary_is_short_and_nothing_found_saves_nothing() {
     let (mut rt, _events, _dir) = runtime_with(Prefs::default());
@@ -1445,8 +1445,9 @@ async fn row_60_summary_is_short_and_nothing_found_saves_nothing() {
             bodies: vec![
                 "Project A: Decision one. a long line that goes on and on about the storage choice and why it was made this week\nFile: x",
                 "Project A: Decision two. a long line that goes on and on about the voice receipts and how they show the owner\nFile: x",
-                "Project B: Decision three. a long line that goes on and on about the vault and the Sohi folder and its names\nFile: x",
-                "Project B: Decision four. a long line that goes on and on about Honcho writes and the one second limit they keep\nFile: x",
+                "Project A: Decision three. a long line that goes on and on about the vault and the Sohi folder and its names\nFile: x",
+                "Project B: Another project's decision that must stay out of A's summary\nFile: x",
+                "Project A: Decision four. a long line that goes on and on about Honcho writes and the one second limit they keep\nFile: x",
                 "Project A: Decision five. a long line that goes on and on about the forget card and what it shows to the user\nFile: x",
                 "Project A: Decision six. a long line that goes on and on about the router rules and the classifier behind them\nFile: x",
             ],
@@ -1457,7 +1458,8 @@ async fn row_60_summary_is_short_and_nothing_found_saves_nothing() {
         .await
         .unwrap();
     let summary = honcho.saved.lock().unwrap()[0].clone();
-    assert!(summary.starts_with("Projects A, B, "), "{summary}");
+    assert!(summary.starts_with("Project A, "), "{summary}");
+    assert!(!summary.contains("Another project"), "{summary}");
     assert!(
         summary.chars().count() <= 601,
         "{}",
@@ -2130,4 +2132,105 @@ async fn jotting_opening_an_app_and_updating_a_note() {
         );
         assert!(route.refusal.unwrap().starts_with(line), "{said}");
     }
+}
+
+/// Row 60's search words leave out the save phrase: "Honcho" and
+/// "kaydet" are not what the knowledge is searched for.
+#[test]
+fn a_read_then_save_searches_without_the_save_phrase() {
+    for (said, words) in [
+        (ROW_60, "Proje A'da bu hafta hangi kararları aldık"),
+        (
+            "What did we decide in this project this week? Save it to Honcho too.",
+            "What did we decide in this project this week",
+        ),
+    ] {
+        let Verdict::Memory(route, _) = rules(said, &Context::default()) else {
+            panic!("{said}: not memory")
+        };
+        assert_eq!(route.then_save, Some(Owner::Honcho), "{said}");
+        assert_eq!(route.payload, words, "{said}");
+    }
+}
+
+/// Row 60 over real knowledge with two projects: only the named project's
+/// knowledge is answered and summarised. This repo's own bundle, full of
+/// "Honcho", never reaches the summary.
+#[tokio::test]
+async fn row_60_saves_only_the_named_projects_knowledge() {
+    use reflexdesk::memory::{bound::Config, okf::Knowledge};
+    let root = tempfile::tempdir().unwrap();
+    for (file, text) in [
+        ("A/docs/knowledge/index.md", "---\ntitle: A\n---\n# A\n"),
+        (
+            "A/docs/knowledge/kararlar.md",
+            "---\ntitle: Haftanın kararları\n---\nBu hafta kararları: SQLite seçildi.\n",
+        ),
+        ("hover/docs/knowledge/index.md", "---\ntitle: hover\n---\n# hover\n"),
+        (
+            "hover/docs/knowledge/memory.md",
+            "---\ntitle: Honcho kararları\n---\nBu hafta kararları: Honcho'ya kaydet, read-write.\n",
+        ),
+    ] {
+        let path = root.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let knowledge = Arc::new(Knowledge::new(Config {
+        folders: vec![root.path().to_owned()],
+        ..Config::default()
+    }));
+    knowledge.refresh();
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    rt.sources.add(knowledge).unwrap();
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": ROW_60 }))
+        .await
+        .unwrap();
+    let bodies: Vec<&str> = reply["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| hit["body"].as_str().unwrap())
+        .collect();
+    assert!(!bodies.is_empty(), "{reply}");
+    assert!(
+        bodies.iter().all(|b| b.starts_with("Project A:")),
+        "{bodies:?}"
+    );
+    let summary = honcho.saved.lock().unwrap()[0].clone();
+    assert!(summary.starts_with("Project A, "), "{summary}");
+    assert!(summary.contains("Haftanın kararları"), "{summary}");
+    assert!(
+        !summary.contains("hover") && !summary.contains("Honcho"),
+        "{summary}"
+    );
+}
+
+/// Words that name no project of the hits are answered, but no summary is
+/// saved: Sohi cannot tell whose decisions they are.
+#[tokio::test]
+async fn row_60_with_no_named_project_saves_nothing_and_says_so() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    project_a_decisions(&mut rt);
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    for (said, message) in [
+        (
+            "What did we decide in this project this week? Save it to Honcho too.",
+            "Found 2 matches. I could not tell which project they belong to, so nothing was saved to Honcho.",
+        ),
+        (
+            "Bu projede bu hafta hangi kararları aldık, Honcho'ya da kaydet.",
+            "2 sonuç buldum. Hangi projeye ait olduklarını bilemedim, Honcho'ya bir şey kaydetmedim.",
+        ),
+    ] {
+        let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": said }))
+            .await
+            .unwrap();
+        assert_eq!(reply["matches"].as_array().unwrap().len(), 2, "{said}");
+        assert_eq!(reply["message"], message, "{said}");
+        assert_ne!(reply["saved"], true, "{said}");
+    }
+    assert!(honcho.saved.lock().unwrap().is_empty());
+    assert!(local_facts(&rt).is_empty());
 }
