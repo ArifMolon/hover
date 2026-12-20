@@ -4,7 +4,7 @@
 //! profile that the instructions carry, fetched in the background.
 use super::{bound, Access, Hit, MemorySource};
 use crate::{guard, guard::Redactor, settings};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -153,8 +153,19 @@ impl MemorySource for Honcho {
             .context("Honcho made no conclusion")?;
         Ok(made.id)
     }
-    async fn forget(&self, _: &Value) -> Result<bool> {
-        bail!("Honcho memory is read-only")
+    /// Deletes the conclusion; `false` when Honcho has none with that id.
+    async fn forget(&self, id: &Value) -> Result<bool> {
+        let id = id.as_str().context("Honcho ids are text")?;
+        let answer = self
+            .http
+            .delete(self.url(&["conclusions", id])?)
+            .send()
+            .await?;
+        if answer.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        answer.error_for_status()?;
+        Ok(true)
     }
 }
 
@@ -497,6 +508,32 @@ mod tests {
             json!({"conclusions":[{"content":"Bana kısa cevap ver.",
                    "observer_id":"ayse","observed_id":"ayse"}]})
         );
+    }
+
+    #[tokio::test]
+    async fn forget_deletes_by_id() {
+        let server = fake::serve_status(204, "", Duration::ZERO).await;
+        let honcho = Honcho::new(config(&server.url));
+        assert!(honcho.forget(&json!("c_1-A")).await.unwrap());
+        assert_eq!(
+            server.requests.lock().unwrap()[0].0,
+            "DELETE /v3/workspaces/my%20space/conclusions/c_1-A HTTP/1.1"
+        );
+        let gone = fake::serve_status(404, r#"{"detail":"no"}"#, Duration::ZERO).await;
+        assert!(!Honcho::new(config(&gone.url))
+            .forget(&json!("c_1"))
+            .await
+            .unwrap());
+        let broken = fake::serve_status(500, "", Duration::ZERO).await;
+        assert!(Honcho::new(config(&broken.url))
+            .forget(&json!("c_1"))
+            .await
+            .is_err());
+        assert!(Honcho::new(config(&down()))
+            .forget(&json!("c_1"))
+            .await
+            .is_err());
+        assert!(honcho.forget(&json!(7)).await.is_err());
     }
 
     const CARD: &str = r#"{"peer_card":[

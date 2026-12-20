@@ -579,7 +579,7 @@ async fn honcho_hits_carry_its_name_and_source_honcho_asks_only_honcho() {
         ["Arif drinks tea", "Arif reviews in Turkish"]
     );
     assert_eq!(reply["matches"][0]["id"], "honcho:c_1-A");
-    assert_eq!(reply["matches"][0]["read_only"], true);
+    assert_eq!(reply["matches"][0]["read_only"], Value::Null);
     assert_eq!(*requests.lock().unwrap(), 1);
 
     let reply = rt.recall_memory("tea", Some("local")).await.unwrap();
@@ -595,8 +595,9 @@ async fn honcho_hits_carry_its_name_and_source_honcho_asks_only_honcho() {
             "Arif reviews in Turkish"
         ]
     );
-    let error = rt.forget_memory(&json!("honcho:c_1-A")).await.unwrap_err();
-    assert_eq!(error.to_string(), "This memory source is read-only");
+    let asked = *requests.lock().unwrap();
+    rt.forget_memory(&json!("honcho:c_1-A")).await.unwrap();
+    assert_eq!(*requests.lock().unwrap(), asked + 1);
 }
 
 #[tokio::test]
