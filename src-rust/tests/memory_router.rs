@@ -1597,3 +1597,92 @@ async fn forget_finds_a_secret_bearing_honcho_fact_masked() {
     assert!(!reply.to_string().contains("sk-live"), "{reply}");
     assert_eq!(honcho.bodies(), ["Prefers tea"]);
 }
+
+/// What policy refuses is saved nowhere, by voice or typed; the reply is
+/// the router's sentence on where it belongs, in the words' language.
+/// Knowledge writes (rows 22, 23, story 9), a change to a note (row 34), a
+/// note delete (row 40) and a vault folder (row 58).
+#[tokio::test]
+async fn a_refused_write_is_saved_nowhere_and_says_where_it_belongs() {
+    for (said, sentence, typed_too) in [
+        (
+            "Record that we decided on SQLite for the local store.",
+            "Project knowledge is read only",
+            true,
+        ),
+        (
+            "Bu kararı proje lesson'ı olarak kaydet.",
+            "Proje bilgisi salt okunur",
+            true,
+        ),
+        (
+            "Bu projede commit mesajlarını İngilizce yaz.",
+            "oraya elle yazılmalı",
+            false,
+        ),
+        (
+            "Bunu günlük nota ekle: API limitini bugün değiştirdik.",
+            "Var olan notları değiştirmem",
+            true,
+        ),
+        ("Taslak notumu sil.", "Vault'undaki notları silmem", true),
+        (
+            "Obsidian vault'una yeni bir klasör aç ve adını \"arşiv\" koy.",
+            "klasör açmam",
+            true,
+        ),
+    ] {
+        let (mut rt, events, _dir) = runtime_with(Prefs::default());
+        let notes = pad(&mut rt, "notes", Access::Append, false);
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+        let (reply, card) = spoken(&rt, "save_memory", json!({ "fact": said }), true).await;
+        assert!(card.is_none(), "{said}");
+        assert_ne!(reply["saved"], true, "{said}");
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains(sentence), "{said}: {message}");
+        assert_eq!(
+            events_named(&events, "memory_route")[0]["op"],
+            "refuse",
+            "{said}"
+        );
+        // Asked as a read, the same words are refused too.
+        let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": said }))
+            .await
+            .unwrap();
+        assert!(
+            reply["message"].as_str().unwrap().contains(sentence),
+            "{said}"
+        );
+        if typed_too {
+            let reply = rt
+                .run("r1".into(), said.into(), Origin::Local)
+                .await
+                .unwrap();
+            assert_eq!(reply["route"], "memory.refuse", "{said}");
+            assert!(
+                reply["message"].as_str().unwrap().contains(sentence),
+                "{said}"
+            );
+        }
+        assert!(local_facts(&rt).is_empty(), "{said}");
+        assert!(notes.saved.lock().unwrap().is_empty(), "{said}");
+        assert!(honcho.saved.lock().unwrap().is_empty(), "{said}");
+    }
+}
+
+/// R06 review I1: a typed "Remember to <task>" is a to-do for the task, not
+/// a fact: it is not saved, and the memory slot does not take it.
+#[tokio::test]
+async fn a_typed_remember_to_task_is_not_saved() {
+    use reflexdesk::engine::preview::preview;
+    for said in [
+        "Remember to mute notifications during the call.",
+        "remember to save my work before you quit",
+    ] {
+        let route = preview(said, Default::default()).route;
+        assert!(!route.starts_with("memory."), "{said}: {route}");
+    }
+    // A fact that starts with "remember that" is still saved.
+    let route = preview("Remember that the gate code is blue.", Default::default()).route;
+    assert_eq!(route, "memory.save");
+}
