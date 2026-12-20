@@ -9,8 +9,7 @@ Sohi is Semroi's AI agent, built on a fork of promptadvisers/hover (Tauri 2 + Ru
 - `GLOSSARY.md`: domain language. Use its terms.
 
 ## Checks (run all before you say done)
-- `npm ci --ignore-scripts --no-audit --no-fund` once, then `npm run build && npm test`
-- in `src-rust/`: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked --no-fail-fast`
+- `scripts/check.sh [log]`: build, npm tests, UI audit, fmt, clippy, cargo tests (also with `HOVER_BRAND=Sohi`, and under a fresh `HOME` with a canary MCP server). Exit 0 means all passed; the log ends with one `EXIT` line per command.
 - `npm run check:claims` when README or docs claims change.
 
 ## Rules
