@@ -127,7 +127,7 @@
       "type": "function"
     },
     {
-      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles. Set source when the question clearly belongs to one; leave it out to search every source.",
+      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source when the question clearly belongs to one; leave it out to search every source.",
       "name": "recall_memory",
       "parameters": {
         "properties": {
@@ -137,7 +137,8 @@
           "source": {
             "enum": [
               "local",
-              "knowledge"
+              "knowledge",
+              "honcho"
             ],
             "type": "string"
           }
@@ -249,7 +250,7 @@
       "tool_type": "client"
     },
     {
-      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles. Set source when the question clearly belongs to one; leave it out to search every source.",
+      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source when the question clearly belongs to one; leave it out to search every source.",
       "expects_response": true,
       "name": "recall_memory",
       "parameter_mode": "strict",
@@ -264,7 +265,8 @@
           "source": {
             "enum": [
               "local",
-              "knowledge"
+              "knowledge",
+              "honcho"
             ],
             "type": "string"
           }
@@ -370,7 +372,7 @@
     },
     {
       "behavior": "BLOCKING",
-      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles. Set source when the question clearly belongs to one; leave it out to search every source.",
+      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source when the question clearly belongs to one; leave it out to search every source.",
       "name": "recall_memory",
       "parameters": {
         "properties": {
@@ -380,7 +382,8 @@
           "source": {
             "enum": [
               "local",
-              "knowledge"
+              "knowledge",
+              "honcho"
             ],
             "type": "STRING"
           }
@@ -879,7 +882,7 @@
       "type": "function"
     },
     {
-      "description": "Only for a question about a PREVIOUSLY saved fact, without a new value, or about the user's projects (source knowledge). Query with the relevant keywords.",
+      "description": "Only for a question about a PREVIOUSLY saved fact, without a new value, about the user's projects (source knowledge), or about the user's preferences, habits, people and ongoing work (source honcho). Query with the relevant keywords.",
       "name": "look_up_saved_fact",
       "parameters": {
         "additionalProperties": false,
@@ -890,7 +893,8 @@
           "source": {
             "enum": [
               "local",
-              "knowledge"
+              "knowledge",
+              "honcho"
             ],
             "type": "string"
           }

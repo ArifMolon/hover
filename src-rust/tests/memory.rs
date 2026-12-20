@@ -509,3 +509,23 @@ async fn a_honcho_that_is_down_leaves_the_local_answer() {
     let reply = rt.recall_memory("tea", Some("honcho")).await.unwrap();
     assert!(bodies(&reply).is_empty());
 }
+
+#[tokio::test]
+async fn the_recall_tool_can_name_honcho() {
+    let (mut rt, _dir) = runtime();
+    rt.memory(true, "local tea is green").await.unwrap();
+    let (url, requests) = fake_honcho(CONCLUSIONS).await;
+    rt.sources.add(honcho(&url)).unwrap();
+    let reply = reflexdesk::tools::client_tool(
+        &rt,
+        "recall_memory",
+        json!({"query":"tea","source":"honcho"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        bodies(&reply),
+        ["Arif drinks tea", "Arif reviews in Turkish"]
+    );
+    assert_eq!(*requests.lock().unwrap(), 1);
+}

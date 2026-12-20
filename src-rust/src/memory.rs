@@ -13,7 +13,7 @@ pub mod okf;
 pub(crate) use local::Local;
 
 /// Every source the recall tool can name. Only those that are on answer.
-pub const SOURCE_NAMES: &[&str] = &[local::NAME, okf::NAME];
+pub const SOURCE_NAMES: &[&str] = &[local::NAME, okf::NAME, honcho::NAME];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {

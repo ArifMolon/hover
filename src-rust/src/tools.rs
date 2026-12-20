@@ -316,7 +316,7 @@ pub const CATALOGUE: &[Tool] = &[
         irreversible: false,
         voice: Some(Voice {
             reach: Reach::Voice,
-            description: "Find a saved fact the user asks to recall, or look something up in the user's projects. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles. Set source when the question clearly belongs to one; leave it out to search every source.",
+            description: "Find a saved fact the user asks to recall, or look something up in the user's projects or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source when the question clearly belongs to one; leave it out to search every source.",
             params: &[
                 need("query", Kind::Request),
                 may("source", Kind::Choice(crate::memory::SOURCE_NAMES)),
@@ -326,7 +326,7 @@ pub const CATALOGUE: &[Tool] = &[
             listed: Some(Listing { rank: 4, clause: "to find a saved fact" }),
             realtime: Realtime {
                 name: Some("look_up_saved_fact"),
-                description: Some("Only for a question about a PREVIOUSLY saved fact, without a new value, or about the user's projects (source knowledge). Query with the relevant keywords."),
+                description: Some("Only for a question about a PREVIOUSLY saved fact, without a new value, about the user's projects (source knowledge), or about the user's preferences, habits, people and ongoing work (source honcho). Query with the relevant keywords."),
                 field: None,
                 listed: Some(Listing { rank: 3, clause: "to find saved facts" }),
             },
