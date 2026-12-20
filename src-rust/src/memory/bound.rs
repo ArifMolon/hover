@@ -1,0 +1,432 @@
+//! Bound folders: the folders Sohi searches under for OKF knowledge bundles
+//! and Obsidian vaults, set in `memory-sources.json` in the data folder.
+use serde::Deserialize;
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+pub const FILE: &str = "memory-sources.json";
+
+/// Arif's own build binds these when the file is missing. A tenant pack
+/// will ship its own `memory-sources.json` instead.
+const DEFAULT_FOLDERS: &[&str] = &["~/Projects", "~/Documents/R&D"];
+
+/// Folders the scanner never opens, besides hidden ones.
+const SKIPPED: &[&str] = &["node_modules", "target", "dist", "build"];
+
+/// How often a finished scan may run again.
+const FRESH: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Config {
+    /// Searched for bundles and vaults, `limits.depth` levels down.
+    pub folders: Vec<PathBuf>,
+    /// A bundle (`docs/knowledge` or the folder holding `docs`) or a vault.
+    pub include: Vec<PathBuf>,
+    /// Never scanned or read, including anything below.
+    pub exclude: Vec<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    #[serde(default)]
+    folders: Vec<String>,
+    #[serde(default)]
+    include: Vec<String>,
+    #[serde(default)]
+    exclude: Vec<String>,
+}
+
+impl Config {
+    /// Reads `dir/memory-sources.json`. A missing file binds `defaults`; a
+    /// broken one is logged and binds nothing. The file is never written.
+    pub fn load(dir: &Path, home: &Path, defaults: bool) -> Self {
+        let path = dir.join(FILE);
+        let file = match std::fs::read_to_string(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => File {
+                folders: if defaults {
+                    DEFAULT_FOLDERS.iter().map(|f| (*f).to_owned()).collect()
+                } else {
+                    vec![]
+                },
+                include: vec![],
+                exclude: vec![],
+            },
+            Err(e) => {
+                eprintln!("{FILE}: {e}; no outside folders are read");
+                return Self::default();
+            }
+            Ok(text) => match serde_json::from_str::<File>(&text) {
+                Ok(file) => file,
+                Err(e) => {
+                    eprintln!("{FILE}: {e}; no outside folders are read");
+                    return Self::default();
+                }
+            },
+        };
+        let paths = |list: Vec<String>| -> Vec<PathBuf> {
+            list.iter().filter_map(|p| expand(p, home)).collect()
+        };
+        Self {
+            folders: paths(file.folders),
+            include: paths(file.include),
+            exclude: paths(file.exclude),
+        }
+    }
+
+    fn excluded(&self, path: &Path) -> bool {
+        self.exclude.iter().any(|e| path.starts_with(e))
+    }
+}
+
+/// `~` is the home folder. A relative path is logged and left out.
+fn expand(raw: &str, home: &Path) -> Option<PathBuf> {
+    let path = match raw.strip_prefix('~') {
+        Some("") => home.to_owned(),
+        Some(rest) if rest.starts_with('/') => home.join(&rest[1..]),
+        _ => PathBuf::from(raw),
+    };
+    if path.is_absolute() {
+        Some(path)
+    } else {
+        eprintln!("{FILE}: {raw:?} is not an absolute path; left out");
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Folder levels opened below a bound folder.
+    pub depth: usize,
+    /// The whole scan; what was found by then is kept.
+    pub budget: Duration,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            depth: 5,
+            budget: Duration::from_secs(3),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// `docs/knowledge` folders holding an `index.md`.
+    pub bundles: Vec<PathBuf>,
+    /// Folders holding `.obsidian/`.
+    pub vaults: Vec<PathBuf>,
+    /// The time budget ran out before every folder was opened.
+    pub partial: bool,
+}
+
+/// Walks the bound folders and the included paths. Symbolic links, hidden
+/// folders and build output are never opened.
+pub fn scan(config: &Config, limits: Limits) -> Found {
+    let deadline = Instant::now() + limits.budget;
+    let mut found = Found::default();
+    let mut queue: Vec<(PathBuf, usize)> = config.folders.iter().map(|f| (f.clone(), 0)).collect();
+    while let Some((dir, depth)) = queue.pop() {
+        if Instant::now() >= deadline {
+            found.partial = true;
+            break;
+        }
+        if config.excluded(&dir) {
+            continue;
+        }
+        classify(&dir, &mut found);
+        if depth >= limits.depth {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let open = entry.file_type().is_ok_and(|t| t.is_dir())
+                && !name.starts_with('.')
+                && !SKIPPED.contains(&name.as_ref());
+            if open {
+                queue.push((entry.path(), depth + 1));
+            }
+        }
+    }
+    for path in &config.include {
+        if path.ends_with("docs/knowledge") {
+            if path.join("index.md").is_file() {
+                found.bundles.push(path.clone());
+            }
+        } else {
+            classify(path, &mut found);
+        }
+    }
+    for list in [&mut found.bundles, &mut found.vaults] {
+        list.retain(|p| !config.excluded(p));
+        list.sort();
+        list.dedup();
+    }
+    found
+}
+
+fn classify(dir: &Path, found: &mut Found) {
+    let bundle = dir.join("docs/knowledge");
+    if bundle.join("index.md").is_file() {
+        found.bundles.push(bundle);
+    }
+    if dir.join(".obsidian").is_dir() {
+        found.vaults.push(dir.to_owned());
+    }
+}
+
+/// What a source builds from a scan, kept for recall. The scan runs on its
+/// own thread, at most once a minute; a reader gets the last finished build
+/// at once, the empty value before the first.
+pub struct Index<T> {
+    inner: Arc<Inner<T>>,
+}
+
+struct Inner<T> {
+    config: Config,
+    limits: Limits,
+    build: fn(&Found) -> T,
+    state: Mutex<State<T>>,
+}
+
+struct State<T> {
+    value: Arc<T>,
+    built: Option<Instant>,
+    busy: bool,
+}
+
+impl<T: Default + Send + Sync + 'static> Index<T> {
+    pub fn new(config: Config, limits: Limits, build: fn(&Found) -> T) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                config,
+                limits,
+                build,
+                state: Mutex::new(State {
+                    value: Arc::default(),
+                    built: None,
+                    busy: false,
+                }),
+            }),
+        }
+    }
+
+    /// The last build; starts a new one in the background when it is stale.
+    pub fn current(&self) -> Arc<T> {
+        let mut state = self.inner.state.lock().unwrap();
+        let stale = state.built.is_none_or(|at| at.elapsed() >= FRESH);
+        if stale && !state.busy {
+            state.busy = true;
+            let inner = self.inner.clone();
+            let spawned = std::thread::Builder::new()
+                .name("memory-scan".into())
+                .spawn(move || inner.refresh());
+            if spawned.is_err() {
+                state.busy = false;
+            }
+        }
+        state.value.clone()
+    }
+
+    /// Scans and builds now, on this thread.
+    pub fn refresh(&self) -> Arc<T> {
+        self.inner.refresh();
+        self.inner.state.lock().unwrap().value.clone()
+    }
+}
+
+impl<T> Inner<T> {
+    fn refresh(&self) {
+        let found = scan(&self.config, self.limits);
+        if found.partial {
+            eprintln!("Memory folder scan stopped at its time limit");
+        }
+        let value = Arc::new((self.build)(&found));
+        let mut state = self.state.lock().unwrap();
+        state.value = value;
+        state.built = Some(Instant::now());
+        state.busy = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn bundle(root: &Path, project: &str) -> PathBuf {
+        let path = root.join(project).join("docs/knowledge");
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("index.md"), "---\ntitle: x\n---\n").unwrap();
+        path
+    }
+
+    fn config(dir: &Path, text: &str) -> Config {
+        fs::write(dir.join(FILE), text).unwrap();
+        Config::load(dir, Path::new("/home/me"), true)
+    }
+
+    #[test]
+    fn a_missing_file_binds_the_defaults_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Path::new("/home/me");
+        let config = Config::load(dir.path(), home, true);
+        assert_eq!(
+            config.folders,
+            [home.join("Projects"), home.join("Documents/R&D")]
+        );
+        assert!(config.include.is_empty() && config.exclude.is_empty());
+        assert_eq!(Config::load(dir.path(), home, false), Config::default());
+    }
+
+    #[test]
+    fn the_file_sets_folders_include_and_exclude() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(
+            dir.path(),
+            r#"{"folders":["~/Work","/srv/repos","relative/path"],
+                "include":["~/Vault"],"exclude":["~/Work/client"]}"#,
+        );
+        assert_eq!(
+            config.folders,
+            [PathBuf::from("/home/me/Work"), PathBuf::from("/srv/repos")]
+        );
+        assert_eq!(config.include, [PathBuf::from("/home/me/Vault")]);
+        assert_eq!(config.exclude, [PathBuf::from("/home/me/Work/client")]);
+        // A missing key is an empty list, not the defaults.
+        assert_eq!(config_folders(dir.path(), "{}"), Vec::<PathBuf>::new());
+    }
+
+    fn config_folders(dir: &Path, text: &str) -> Vec<PathBuf> {
+        config(dir, text).folders
+    }
+
+    #[test]
+    fn a_broken_file_binds_nothing_and_stays_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        for text in ["{not json", r#"{"folder":["~/Projects"]}"#, "[]"] {
+            assert_eq!(config(dir.path(), text), Config::default(), "{text}");
+            assert_eq!(fs::read_to_string(dir.path().join(FILE)).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn the_scan_finds_bundles_and_vaults_within_its_depth() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let near = bundle(root, "a");
+        let satellite = bundle(root, "a/apps/web");
+        bundle(root, "1/2/3/4/5/6"); // the project folder is 6 levels down
+        let at_limit = bundle(root, "1/2/3/4/5");
+        fs::create_dir_all(root.join("notes/.obsidian")).unwrap();
+        let found = scan(
+            &Config {
+                folders: vec![root.to_owned()],
+                ..Config::default()
+            },
+            Limits::default(),
+        );
+        let mut bundles = vec![near, satellite, at_limit];
+        bundles.sort();
+        assert_eq!(found.bundles, bundles);
+        assert_eq!(found.vaults, [root.join("notes")]);
+        assert!(!found.partial);
+    }
+
+    #[test]
+    fn the_scan_skips_build_output_hidden_folders_links_and_excludes() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        for skipped in ["node_modules", ".git", "target", "dist", "build", ".cache"] {
+            bundle(&root.join(skipped), "p");
+        }
+        let kept = bundle(root, "kept");
+        bundle(root, "client/secret");
+        let outside = tempfile::tempdir().unwrap();
+        bundle(outside.path(), "linked");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap();
+        let found = scan(
+            &Config {
+                folders: vec![root.to_owned()],
+                exclude: vec![root.join("client")],
+                ..Config::default()
+            },
+            Limits::default(),
+        );
+        assert_eq!(found.bundles, [kept]);
+    }
+
+    #[test]
+    fn included_paths_are_read_unless_excluded() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let one = bundle(root, "one");
+        let two = bundle(root, "two");
+        let three = bundle(root, "three");
+        fs::create_dir_all(root.join("vault/.obsidian")).unwrap();
+        let found = scan(
+            &Config {
+                folders: vec![],
+                include: vec![
+                    one.clone(),
+                    root.join("two"),
+                    three,
+                    root.join("vault"),
+                    root.join("missing"),
+                ],
+                exclude: vec![root.join("three")],
+            },
+            Limits::default(),
+        );
+        assert_eq!(found.bundles, [one, two]);
+        assert_eq!(found.vaults, [root.join("vault")]);
+    }
+
+    #[test]
+    fn the_scan_stops_at_its_time_limit() {
+        let root = tempfile::tempdir().unwrap();
+        bundle(root.path(), "a");
+        let limits = Limits {
+            depth: 5,
+            budget: Duration::ZERO,
+        };
+        let config = Config {
+            folders: vec![root.path().to_owned()],
+            ..Config::default()
+        };
+        let found = scan(&config, limits);
+        assert!(found.partial);
+        assert!(found.bundles.is_empty());
+    }
+
+    #[test]
+    fn the_index_is_built_in_the_background_and_kept() {
+        let root = tempfile::tempdir().unwrap();
+        bundle(root.path(), "a");
+        let config = Config {
+            folders: vec![root.path().to_owned()],
+            ..Config::default()
+        };
+        let index = Index::new(config, Limits::default(), |found| found.bundles.len());
+        // The first reader does not wait for the scan.
+        let first = index.current();
+        assert!(*first <= 1);
+        let start = Instant::now();
+        while *index.current() == 0 {
+            assert!(start.elapsed() < Duration::from_secs(5), "never built");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        bundle(root.path(), "b");
+        // Fresh for a minute: a new bundle shows only after a refresh.
+        assert_eq!(*index.current(), 1);
+        assert_eq!(*index.refresh(), 2);
+    }
+}
