@@ -106,7 +106,7 @@ pub const NOTES_LIMIT: usize = 2000;
 
 impl Permissions {
     /// The plain refusal for a request to draft or send a WhatsApp message
-    /// while patient text is off. Each send mode (`whatsapp`) is ticket 06's.
+    /// while patient text is off. Each send mode is gated per step in `whatsapp`.
     pub fn refusal(&self, request: &str) -> Option<&'static str> {
         // "WhatsApp'tan", "WhatsApp'a" and "whats app" all start this way.
         static WHATSAPP: LazyLock<Regex> =
@@ -134,32 +134,62 @@ impl TenantSettings {
 /// A browser window counts as one unless `address`, its page, is readable
 /// and on none of their domains: an unknown page fails closed.
 pub fn patient_window(app: &str, title: &str, address: Option<&str>) -> bool {
-    const NAMES: [&str; 3] = ["whatsapp", "kommo", "amocrm"];
-    const DOMAINS: [&str; 5] = [
-        "whatsapp.com",
-        "wa.me",
-        "kommo.com",
-        "amocrm.com",
-        "amocrm.ru",
-    ];
+    shows(
+        app,
+        title,
+        address,
+        &["whatsapp", "kommo", "amocrm"],
+        &[
+            "whatsapp.com",
+            "wa.me",
+            "kommo.com",
+            "amocrm.com",
+            "amocrm.ru",
+        ],
+    )
+}
+
+/// Whether a window shows WhatsApp: `None` for a browser page whose address
+/// cannot be read. Unlike `patient_window`, the caller decides how to fail.
+pub fn whatsapp_window(app: &str, title: &str, address: Option<&str>) -> Option<bool> {
+    matches(
+        app,
+        title,
+        address,
+        &["whatsapp"],
+        &["whatsapp.com", "wa.me"],
+    )
+}
+
+fn shows(app: &str, title: &str, address: Option<&str>, names: &[&str], domains: &[&str]) -> bool {
+    matches(app, title, address, names, domains).unwrap_or(true)
+}
+
+fn matches(
+    app: &str,
+    title: &str,
+    address: Option<&str>,
+    names: &[&str],
+    domains: &[&str],
+) -> Option<bool> {
     let named = format!("{app} {title}").to_lowercase();
-    if NAMES.iter().any(|n| named.contains(n)) {
-        return true;
+    if names.iter().any(|n| named.contains(n)) {
+        return Some(true);
     }
     if !crate::navigation::is_browser(app) {
-        return false;
+        return Some(false);
     }
     let host = address
         .and_then(|a| reqwest::Url::parse(a).ok())
         .and_then(|u| {
             u.host_str()
                 .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
-        });
-    host.is_none_or(|h| {
-        DOMAINS
+        })?;
+    Some(
+        domains
             .iter()
-            .any(|d| h == *d || h.ends_with(&format!(".{d}")))
-    })
+            .any(|d| host == *d || host.ends_with(&format!(".{d}"))),
+    )
 }
 
 /// Where the settings in use came from, and when.
