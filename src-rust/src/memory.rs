@@ -8,11 +8,12 @@ use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
 pub mod bound;
 mod local;
+pub mod obsidian;
 pub mod okf;
 pub(crate) use local::Local;
 
 /// Every source the recall tool can name. Only those that are on answer.
-pub const SOURCE_NAMES: &[&str] = &[local::NAME, okf::NAME];
+pub const SOURCE_NAMES: &[&str] = &[local::NAME, okf::NAME, obsidian::NAME];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -58,8 +59,8 @@ pub trait MemorySource: Send + Sync {
 /// The sources that are on besides the local store, which is always read.
 ///
 /// `Runtime::new` builds this with `for_dir`: the app's data folder adds
-/// project knowledge, any other folder nothing. A customer package or admin
-/// setting will pick the sources there later.
+/// project knowledge and Obsidian notes, any other folder nothing. A customer
+/// package or admin setting will pick the sources there later.
 #[derive(Default)]
 pub struct Sources {
     outside: Vec<Arc<dyn MemorySource>>,
@@ -68,19 +69,26 @@ pub struct Sources {
 }
 
 impl Sources {
-    /// The app's own data folder reads project knowledge under the folders
-    /// bound in its `memory-sources.json`. Any other folder (a test's) binds
+    /// The app's own data folder reads project knowledge and Obsidian notes
+    /// under the folders bound in its `memory-sources.json`. Any other folder (a test's) binds
     /// none, and an isolated profile has no default folders.
     pub(crate) fn for_dir(dir: &Path) -> Self {
-        let mut sources = Self::default();
         if dir == settings::data_dir() {
             if let Some(home) = dirs::home_dir() {
                 let defaults = settings::isolated_dir().is_none();
-                let config = bound::Config::load(dir, &home, defaults);
-                sources.outside.push(Arc::new(okf::Knowledge::new(config)));
+                return Self::with_config(bound::Config::load(dir, &home, defaults));
             }
         }
-        sources
+        Self::default()
+    }
+
+    /// The sources that read what a loaded config binds.
+    fn with_config(config: bound::Config) -> Self {
+        let notes = obsidian::Notes::new(config.clone());
+        Self {
+            outside: vec![Arc::new(okf::Knowledge::new(config)), Arc::new(notes)],
+            write: None,
+        }
     }
 
     pub fn add(&mut self, source: Arc<dyn MemorySource>) -> Result<()> {
@@ -252,5 +260,12 @@ mod tests {
     fn a_folder_other_than_the_data_folder_binds_no_outside_source() {
         let dir = tempfile::tempdir().unwrap();
         assert!(super::Sources::for_dir(dir.path()).outside.is_empty());
+    }
+
+    #[test]
+    fn a_loaded_config_turns_on_knowledge_and_notes() {
+        let sources = super::Sources::with_config(Default::default());
+        let names: Vec<_> = sources.outside.iter().map(|s| s.name()).collect();
+        assert_eq!(names, ["knowledge", "notes"]);
     }
 }

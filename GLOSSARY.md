@@ -26,6 +26,8 @@ Domain language for Sohi. Architecture vocabulary (module, interface, seam, adap
 
 **proje bilgisi**: Bağlı klasörlerde bulunan OKF bundle'larından okunan, salt okunur hafıza kaynağı (`knowledge`): projelerin kararları, kuralları ve durumu. _Avoid_: docs search.
 
+**Obsidian notları**: Bağlı klasörlerde bulunan Obsidian vault'larından diskten okunan, salt okunur hafıza kaynağı (`notes`): kullanıcının kişisel notları, araştırmaları ve taslakları. _Avoid_: ikinci beyin, wiki.
+
 **Sohi**: Ürünün adı; Semroi şirketinin AI agent'ı. Hover, kodun geldiği upstream projenin adı olarak kalır. _Avoid_: Hover (ürün için).
 
 **tenant**: Sohi'nin kendisine özel kurulduğu bir müşteri kuruluş (ör. Myra Dental) ya da Semroi'nin kendisi. _Avoid_: müşteri hesabı.

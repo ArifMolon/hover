@@ -119,6 +119,8 @@ pub struct Found {
     pub bundles: Vec<PathBuf>,
     /// Folders holding `.obsidian/`.
     pub vaults: Vec<PathBuf>,
+    /// The config's `exclude`, for a source that walks below what was found.
+    pub excluded: Vec<PathBuf>,
     /// The time budget ran out before every folder was opened.
     pub partial: bool,
 }
@@ -128,7 +130,10 @@ pub struct Found {
 /// included path is read even when it is a worktree.
 pub fn scan(config: &Config, limits: Limits) -> Found {
     let deadline = Instant::now() + limits.budget;
-    let mut found = Found::default();
+    let mut found = Found {
+        excluded: config.exclude.clone(),
+        ..Found::default()
+    };
     let mut queue: Vec<(PathBuf, usize)> = config.folders.iter().map(|f| (f.clone(), 0)).collect();
     while let Some((dir, depth)) = queue.pop() {
         if Instant::now() >= deadline {

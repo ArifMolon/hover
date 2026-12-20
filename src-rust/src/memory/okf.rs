@@ -3,7 +3,7 @@
 //! description and body.
 use super::{
     bound::{Config, Found, Index, Limits},
-    cut, Access, Hit, MemorySource,
+    Access, Hit, MemorySource,
 };
 use anyhow::{bail, Result};
 use async_trait::async_trait;
@@ -16,7 +16,6 @@ const MAX_HITS: usize = 5;
 const FILES_PER_BUNDLE: usize = 400;
 const FILE_BYTES: u64 = 256 * 1024;
 const BUNDLE_DEPTH: usize = 4;
-const BODY_CHARS: usize = 700;
 const STOP: &[&str] = &[
     "the", "and", "for", "what", "how", "with", "about", "from", "that", "this", "are", "was",
     "does", "did", "which", "who", "when", "where", "why", "our", "its",
@@ -107,7 +106,7 @@ fn search(docs: &[Doc], query: &str) -> Vec<Hit> {
         .take(MAX_HITS)
         .map(|((head, body), doc)| Hit {
             id: doc.id.clone().into(),
-            body: cut(&describe(doc, &terms), BODY_CHARS),
+            body: describe(doc, &terms),
             at: doc.at.clone(),
             score: (head * 100 + body) as f64,
             read_only: false,
@@ -115,6 +114,8 @@ fn search(docs: &[Doc], query: &str) -> Vec<Hit> {
         .collect()
 }
 
+/// Nothing is cut here: the seam checks the whole text for secrets and
+/// injection, then cuts it.
 fn describe(doc: &Doc, terms: &[String]) -> String {
     let snippet = doc
         .lines
@@ -132,7 +133,7 @@ fn describe(doc: &Doc, terms: &[String]) -> String {
     }
     text += &format!("\nFile: {}", doc.path);
     if !snippet.is_empty() {
-        text += &format!("\n{}", cut(snippet, 300));
+        text += &format!("\n{snippet}");
     }
     text
 }
@@ -298,7 +299,7 @@ fn field(front: &str, key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::cut, *};
     use std::fs;
 
     fn write(root: &Path, file: &str, text: &str) {
@@ -430,7 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn long_bodies_are_cut_and_ids_keep_plain_characters() {
+    fn the_seams_cut_and_ids_keep_plain_characters() {
         assert_eq!(cut("abcdef", 3), "abc…");
         assert_eq!(cut("abc", 3), "abc");
         assert_eq!(plain("R&D notes/Ürün.md"), "R-D-notes/-r-n.md");
