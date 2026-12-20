@@ -36,6 +36,15 @@ fn save_route(said: &str, ctx: &Context<'_>, default: By) -> (Route, By) {
     }
 }
 
+/// The result "remember this" keeps: the last chat turn's reply, if that
+/// turn was an answer. A studio or desktop status line is not a result.
+pub(crate) fn last_result(turns: &[Value]) -> Option<&str> {
+    turns
+        .last()
+        .filter(|turn| turn["kind"] == "reply")
+        .and_then(|turn| turn["reply"].as_str())
+}
+
 /// "This", "that", "bunu": words that point at the last result.
 fn points_back(payload: &str) -> bool {
     static BACK: LazyLock<Regex> = LazyLock::new(|| {
@@ -280,6 +289,21 @@ mod tests {
         )
         .unwrap();
         (rt, dir)
+    }
+
+    /// Only an answer is a result to keep: a studio or desktop status line
+    /// is not, and an older answer is not "this".
+    #[test]
+    fn the_last_result_is_the_last_turn_only_when_it_is_an_answer() {
+        use serde_json::json;
+        let answer = json!({"kind":"reply","request":"q","reply":"42 seconds"});
+        let studio =
+            json!({"kind":"studio","request":"draw","reply":"Generated and loaded in Studio"});
+        let done = json!({"kind":"verified_action","request":"mute","reply":"Muted"});
+        assert_eq!(super::last_result(&[answer.clone()]), Some("42 seconds"));
+        assert_eq!(super::last_result(&[answer.clone(), studio]), None);
+        assert_eq!(super::last_result(&[answer, done]), None);
+        assert_eq!(super::last_result(&[]), None);
     }
 
     /// "Remember this for later." keeps the last result on the device and

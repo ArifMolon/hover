@@ -13,6 +13,7 @@ mod local;
 pub mod obsidian;
 pub mod okf;
 pub mod route;
+pub(crate) use act::last_result;
 pub(crate) use local::Local;
 
 /// Every source the recall tool can name. Only those that are on answer.

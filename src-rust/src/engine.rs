@@ -2642,12 +2642,8 @@ impl Run<'_> {
             }
             Some(MemoryCall::Save(_)) => {
                 use crate::memory::route::{By, Context};
-                // "Remember this" saves the last reply of this chat.
-                let last = self
-                    .planning
-                    .prior_turns
-                    .last()
-                    .and_then(|turn| turn["reply"].as_str());
+                // "Remember this" saves this chat's last answer.
+                let last = crate::memory::last_result(&self.planning.prior_turns);
                 let by = By::Rule("save command");
                 let mut saved = engine
                     .save_memory(goal, Context::default(), by, last)
