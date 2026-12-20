@@ -328,7 +328,9 @@ static RUN: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:run|çaliştir\w*)\b"))
 /// Files and folders are the file tools' work, not project knowledge or
 /// Sohi's history.
 static FILES: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"\b(?:files?|dosya\w*|folders?|klasör\w*|director(?:y|ies)|dizin\w*|repos?|repositor(?:y|ies))\b")
+    re(
+        r"\b(?:files?|dosya\w*|folders?|klasör\w*|director(?:y|ies)|dizin\w*|repos?|repositor(?:y|ies))\b",
+    )
 });
 /// A request that starts by opening an app is desktop work, whatever it
 /// then reads ("Open Notes and …").
