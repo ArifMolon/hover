@@ -14,7 +14,7 @@
 - [ ] 07 WhatsApp mode C list grant + daily cap (blocked by 06)
 - [x] 08 Semroi admin v1 (local repo /Users/mimr/Projects/Repos/semroi-admin, reviewed, 21 tests; remote + deploy wait on Arif): Worker in Arif's Cloudflare account, new private repo semroi-admin, admin.semroi.com (a3 A; repo creation and deploy need Arif's go at build time)
 - [ ] 09 panel consultant MCP grant: owned by the Lead Journey session (a4 B); not built here
-- [ ] 10 pilot metric script
+- [ ] 10 pilot metric script: waits on Arif (myra-panel worktree `feat/pilot-metric`, read-only prod D1 via scripts/d1.mjs; metric definition). Data: `required_fields`, `lead_fields` (current state only, no history), only leads at/after `from_step`. Source: myra-ai · arf-24b75b, 2026-12-20.
 ## Waits on Arif
 - Access app "Myra MCP" changes (a1 allow loopback clients, a2 one-time PIN + consultants and Gülcan on the allow list): Arif applies them (production, Myra's Cloudflare account) before ticket 03's live sign-in.
 - Consultant MCP grant: Lead Journey session (a4 B, sent 2026-12-20).
