@@ -52,12 +52,12 @@ fn op(name: &str) -> Op {
     }
 }
 
-fn eval() -> Value {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/memory-router-eval.json"
-    );
+fn fixture(name: &str) -> Value {
+    let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+fn eval() -> Value {
+    fixture("memory-router-eval.json")
 }
 
 /// The label a classifier should give: owner and op before policy, so a
@@ -75,40 +75,39 @@ async fn route(text: &str, c: &dyn Classifier) -> Option<(Route, By)> {
     decide(text, &Context::default(), c).await
 }
 
-#[tokio::test]
-async fn the_sixty_row_eval_runs_offline_and_prints_owner_op_and_by() {
-    let eval = eval();
-    let rows = eval["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), 60);
-    let projects: Vec<String> = eval["projects"]
+/// One fixture row as routed: was it right, and did a rule decide it.
+struct Scored {
+    id: u64,
+    right: bool,
+    by_rule: bool,
+}
+
+/// Route every row of a fixture with its projects in context, print the
+/// table and the totals, and return each row's result.
+async fn score(fixture: &Value, classifier: &dyn Classifier) -> Vec<Scored> {
+    let rows = fixture["rows"].as_array().unwrap();
+    let projects: Vec<String> = fixture["projects"]
         .as_array()
         .unwrap()
         .iter()
         .map(|p| p.as_str().unwrap().to_owned())
         .collect();
-    let mock = Mock {
-        labels: rows
-            .iter()
-            .map(|row| (row["text"].as_str().unwrap().to_owned(), label(row)))
-            .collect(),
-        ..Default::default()
-    };
     let ctx = Context {
         projects: &projects,
         ..Default::default()
     };
-    let (mut owner_right, mut op_right, mut both, mut by_rule) = (0, 0, 0, 0);
+    let (mut owner_right, mut op_right) = (0, 0);
+    let mut scored = Vec::new();
     println!(
         "{:>3}  {:<10} {:<7} {:<10} {:<7} by",
         "#", "owner", "op", "want", "want op"
     );
     for row in rows {
         let text = row["text"].as_str().unwrap();
-        let got = decide(text, &ctx, &mock).await;
+        let got = decide(text, &ctx, classifier).await;
         let want_owner = row["owner"].as_str().unwrap_or("-");
         let want_op = row["op"].as_str().unwrap_or("-");
         let ruled = !matches!(rules(text, &ctx), Verdict::Unsure);
-        by_rule += ruled as usize;
         let (got_owner, got_op, by) = match &got {
             Some((r, by)) => (r.owner.name(), r.op.name(), by.note()),
             None if ruled => ("-", "-", "local rule: not memory".to_owned()),
@@ -117,7 +116,6 @@ async fn the_sixty_row_eval_runs_offline_and_prints_owner_op_and_by() {
         let (o, p) = (got_owner == want_owner, got_op == want_op);
         owner_right += o as usize;
         op_right += p as usize;
-        both += (o && p) as usize;
         println!(
             "{:>3}  {:<10} {:<7} {:<10} {:<7} {by}{}",
             row["id"],
@@ -127,13 +125,47 @@ async fn the_sixty_row_eval_runs_offline_and_prints_owner_op_and_by() {
             want_op,
             if o && p { "" } else { "  MISS" }
         );
+        scored.push(Scored {
+            id: row["id"].as_u64().unwrap(),
+            right: o && p,
+            by_rule: ruled,
+        });
     }
+    let n = rows.len();
     println!(
-        "owner right {owner_right}/60, op right {op_right}/60, both right {both}/60, by rule {by_rule}/60, classifier calls {}",
-        mock.asked()
+        "owner right {owner_right}/{n}, op right {op_right}/{n}, both right {}/{n}, by rule {}/{n}",
+        scored.iter().filter(|s| s.right).count(),
+        scored.iter().filter(|s| s.by_rule).count(),
     );
+    scored
+}
+
+#[tokio::test]
+async fn the_sixty_row_eval_runs_offline_and_prints_owner_op_and_by() {
+    let eval = eval();
+    let rows = eval["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 60);
+    let mock = Mock {
+        labels: rows
+            .iter()
+            .map(|row| (row["text"].as_str().unwrap().to_owned(), label(row)))
+            .collect(),
+        ..Default::default()
+    };
+    let scored = score(&eval, &mock).await;
+    let by_rule = scored.iter().filter(|s| s.by_rule).count();
+    println!("classifier calls {}", mock.asked());
     // Only rows the rules leave unsure reach the classifier.
     assert_eq!(mock.asked(), 60 - by_rule);
+}
+
+/// Fresh paraphrases the rules were not written against, with no model: the
+/// score is printed to watch for overfitting, never asserted.
+#[tokio::test]
+async fn the_held_out_paraphrases_are_scored_without_a_model() {
+    let held_out = fixture("memory-router-heldout.json");
+    let scored = score(&held_out, &Mock::default()).await;
+    assert!(scored.len() >= 20);
 }
 
 /// Words that name their owner are routed by a local rule, with no model.
