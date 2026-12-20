@@ -202,6 +202,7 @@ async fn turkish_and_english_requests_route_alike() {
 async fn policy_refuses_knowledge_writes_and_note_changes_even_from_a_model() {
     let never = Mock::default();
     for said in [
+        "Forget the glossary entry for seam.",
         "Record that we decided on SQLite for the local store.",
         "Bu kararı proje lesson'ı olarak kaydet.",
         "Taslak notumu sil.",
@@ -219,6 +220,13 @@ async fn policy_refuses_knowledge_writes_and_note_changes_even_from_a_model() {
     let (route, by) = decide(unsure, &Context::default(), &liar).await.unwrap();
     assert_eq!((route.owner, route.op), (Owner::Knowledge, Op::Refuse));
     assert!(matches!(by, By::Model("mock")));
+    // Nor may a model delete from project knowledge.
+    let liar = Mock {
+        labels: vec![(unsure.into(), Some((Owner::Knowledge, Op::Delete)))],
+        ..Default::default()
+    };
+    let (route, _) = decide(unsure, &Context::default(), &liar).await.unwrap();
+    assert_eq!((route.owner, route.op), (Owner::Knowledge, Op::Refuse));
 }
 
 /// Row 9 reads a preference and a template note; row 46 searches both
@@ -404,7 +412,7 @@ async fn a_typed_memory_read_is_routed_and_traced_without_a_model() {
     let reply = rt
         .run(
             "t1".into(),
-            "What language do I prefer for replies?".into(),
+            "Honcho'daki bilgilerimi özetle.".into(),
             Origin::Local,
         )
         .await
@@ -414,7 +422,7 @@ async fn a_typed_memory_read_is_routed_and_traced_without_a_model() {
     assert_eq!(reply["matches"][0]["body"], "Replies in Turkish, short.");
     assert_eq!(
         reply["trace"]["memory"],
-        json!(["honcho · read · local rule preference"])
+        json!(["honcho · read · local rule honcho"])
     );
     assert_eq!(reply["trace"]["decision_calls"], 0);
     assert_eq!(reply["trace"]["executor_calls"], 0);
@@ -422,12 +430,13 @@ async fn a_typed_memory_read_is_routed_and_traced_without_a_model() {
 
 #[tokio::test]
 async fn speaking_and_typing_the_same_words_read_the_same_source() {
+    // Words that clearly ask memory; the run path takes only these.
     for (n, said) in [
-        "What language do I prefer for replies?",
-        "Bu projedeki mimari kararlar neydi?",
+        "Honcho'daki bilgilerimi özetle.",
+        "What does the glossary say about seam?",
         "Obsidian'da toplantı notlarımı ara.",
         "What did you do in the last session?",
-        "Hangi workflow'lar kayıtlı?",
+        "Do you remember the deploy procedure?",
     ]
     .into_iter()
     .enumerate()
@@ -468,7 +477,8 @@ async fn mcp_clients_still_cannot_reach_memory() {
     let sources = with_sources(&mut rt);
     for (n, said) in [
         "Honcho'daki bilgilerimi özetle.",
-        "What language do I prefer for replies?",
+        "Do you remember what language I prefer?",
+        "Obsidian'da toplantı notlarımı ara.",
         "recall my locker code",
     ]
     .into_iter()
@@ -487,4 +497,136 @@ async fn mcp_clients_still_cannot_reach_memory() {
         research: true,
     };
     assert!(reflexdesk::tools::McpCall::parse(&call, access).is_err());
+}
+
+/// Ordinary requests the review sent through the run path's route. Each
+/// keeps the route it has on main: the memory slot must not take them, and
+/// an MCP client asking them is not refused as memory.
+const NOT_MEMORY_ON_THE_RUN_PATH: &[(&str, &str)] = &[
+    ("I want to find cheap flights to Berlin", "lane.model"),
+    ("Search the web for Obsidian plugins", "research.web"),
+    ("Do I want to take an umbrella today?", "lane.answer"),
+    ("Is this project building on CI?", "lane.answer"),
+    ("What's the git status of this project?", "lane.answer"),
+    (
+        "How many open pull requests does this project have?",
+        "lane.answer",
+    ),
+    ("Ekranı biraz karartır mısın?", "lane.answer"),
+    ("What's the weather usually like in March?", "lane.answer"),
+    ("Which lesson is next in my Spanish course?", "lane.answer"),
+    ("Show me the bundle size of the web app", "lane.model"),
+    ("Bildiğin en iyi pizza yeri neresi?", "lane.answer"),
+    ("Read this note aloud", "lane.model"),
+    ("Toplantı kararlarını içeren e-postayı göster", "lane.model"),
+    ("Can you always open links in Safari?", "lane.model"),
+    ("Hava durumunu göstermeni istiyorum", "lane.model"),
+];
+
+#[test]
+fn the_run_path_leaves_ordinary_requests_on_their_routes() {
+    use reflexdesk::engine::preview::{preview, Context};
+    for (said, route) in NOT_MEMORY_ON_THE_RUN_PATH {
+        assert_eq!(preview(said, Context::default()).route, *route, "{said}");
+    }
+}
+
+#[tokio::test]
+async fn mcp_clients_are_refused_only_for_memory() {
+    let prefs = Prefs {
+        screen: true,
+        ..Prefs::default()
+    };
+    let (rt, _events, _dir) = runtime_with(prefs);
+    for (n, (said, _)) in NOT_MEMORY_ON_THE_RUN_PATH.iter().enumerate() {
+        let refused = rt.run(format!("p{n}"), (*said).into(), Origin::Mcp).await;
+        let message = refused.err().map(|e| e.to_string()).unwrap_or_default();
+        assert_ne!(message, "Memory is local only", "{said}");
+    }
+}
+
+/// "Recall X", "do you remember X", "what did I tell you about X" name no
+/// source, so they read every source, as before the router.
+#[tokio::test]
+async fn recall_commands_that_name_no_source_read_every_source() {
+    for (n, said) in [
+        "recall the deploy procedure",
+        "what do you know about the deploy procedure",
+        "do you remember my sister's birthday",
+        "what did I tell you about my locker",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let typed = with_sources(&mut rt);
+        let reply = rt
+            .run(format!("r{n}"), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(asked(&typed), ["knowledge", "notes", "honcho"], "{said}");
+        assert_eq!(reply["route"], "memory.recall", "{said}");
+
+        let (mut rt, events, _dir) = runtime_with(Prefs::default());
+        let spoken = with_sources(&mut rt);
+        reflexdesk::tools::client_tool(&rt, "recall_memory", json!({"query":said}))
+            .await
+            .unwrap();
+        assert_eq!(asked(&spoken), ["knowledge", "notes", "honcho"], "{said}");
+        assert_eq!(events_named(&events, "memory_route")[0]["owner"], "all");
+    }
+}
+
+#[tokio::test]
+async fn a_voice_source_wins_over_a_recall_command_that_names_none() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    let sources = with_sources(&mut rt);
+    let args = json!({"query":"what do you know about the deploy procedure","source":"knowledge"});
+    reflexdesk::tools::client_tool(&rt, "recall_memory", args)
+        .await
+        .unwrap();
+    assert_eq!(asked(&sources), ["knowledge"]);
+}
+
+/// "Kaydettiğim" (that I saved) and "kaydettin mi" (did you save) ask, they
+/// do not save.
+#[test]
+fn a_turkish_past_save_is_a_question_not_a_write() {
+    for said in ["Kaydettiğim iş akışlarını göster.", "Bunu kaydettin mi?"] {
+        match rules(said, &Context::default()) {
+            Verdict::Memory(route, _) => assert_eq!(route.op, Op::Read, "{said}"),
+            _ => panic!("{said}: not routed"),
+        }
+    }
+}
+
+/// Saved workflows live in the workflow list, not among the facts.
+#[test]
+fn a_question_about_saved_workflows_lists_them() {
+    use reflexdesk::engine::preview::{preview, Context};
+    for said in [
+        "Hangi workflow'lar kayıtlı?",
+        "Which workflows do I have saved?",
+        "Kaydettiğim iş akışlarını göster.",
+    ] {
+        assert_eq!(
+            preview(said, Context::default()).route,
+            "workflow.list",
+            "{said}"
+        );
+    }
+}
+
+/// A forget said to the recall tool is not carried out yet; the read it does
+/// instead still names the rule that decided, not a model.
+#[tokio::test]
+async fn a_rule_that_decides_a_non_read_on_the_recall_tool_is_named() {
+    let (rt, events, _dir) = runtime_with(Prefs::default());
+    let args = json!({"query":"Forget the fact about the old API key."});
+    reflexdesk::tools::client_tool(&rt, "recall_memory", args)
+        .await
+        .unwrap();
+    let route = &events_named(&events, "memory_route")[0];
+    assert_eq!(route["by"], "rule");
+    assert_eq!(route["name"], "delete");
 }

@@ -18,9 +18,11 @@ impl Runtime {
     ) -> Result<Value> {
         let (route, by) = match decide(said, &ctx, classifier).await {
             Some((route, by)) if route.op == Op::Read => (Some(route), by),
-            _ => (
+            // A write, forget or refusal is not carried out here yet; the
+            // recall tool still reads, and the trace keeps who decided.
+            decided => (
                 ctx.hint.map(|owner| Route::new(owner, Op::Read, said)),
-                By::Model("voice tool"),
+                decided.map_or(By::Model("voice tool"), |(_, by)| by),
             ),
         };
         self.read_memory(route.as_ref(), by, said).await
@@ -46,7 +48,7 @@ impl Runtime {
         );
         let local = self.local_memory(&k, self.preferences().embedding);
         let mut fallback = false;
-        let matches = match route {
+        let matches = match route.filter(|r| !r.everywhere) {
             None => {
                 self.sources
                     .recall(&local, &k.redactor, query, None)
@@ -54,6 +56,7 @@ impl Runtime {
             }
             Some(route) => {
                 let mut lists: Vec<Vec<Hit>> = Vec::new();
+                let mut names: Vec<&str> = Vec::new();
                 for owner in std::iter::once(route.owner).chain(route.also_read) {
                     let name = if self.sources.has(owner.name()) {
                         owner.name()
@@ -61,6 +64,11 @@ impl Runtime {
                         fallback = true;
                         Owner::Local.name()
                     };
+                    // Two sources that are both off read the local store once.
+                    if names.contains(&name) {
+                        continue;
+                    }
+                    names.push(name);
                     let hits = self
                         .sources
                         .recall(&local, &k.redactor, query, Some(name))
@@ -70,7 +78,10 @@ impl Runtime {
                 interleave(lists)
             }
         };
-        let owner = route.map_or("all", |r| r.owner.name());
+        let owner = match route {
+            Some(r) if !r.everywhere => r.owner.name(),
+            _ => "all",
+        };
         let (by_kind, by_name) = match by {
             By::Rule(name) => ("rule", name),
             By::Model(name) => ("model", name),

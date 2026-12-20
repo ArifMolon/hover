@@ -108,6 +108,8 @@ pub struct Route {
     /// After the read, a summary is saved here.
     pub then_save: Option<Owner>,
     pub need: Option<Need>,
+    /// Read every source, not only the owner: a recall that names none.
+    pub everywhere: bool,
 }
 
 impl Route {
@@ -122,6 +124,15 @@ impl Route {
             also_read: None,
             then_save: None,
             need: None,
+            everywhere: false,
+        }
+    }
+
+    /// A read of every source, as recall was before the router.
+    pub fn everywhere(text: &str) -> Self {
+        Self {
+            everywhere: true,
+            ..Self::new(Owner::Local, Op::Read, text)
         }
     }
 }
@@ -201,6 +212,8 @@ pub async fn decide(
         })
     };
     match rules(text, ctx) {
+        // A recall that names no source keeps the source the entry point chose.
+        Verdict::Memory(route, _) if route.everywhere && ctx.hint.is_some() => hinted(),
         Verdict::Memory(route, rule) => Some((policy(route), By::Rule(rule))),
         Verdict::NotMemory => hinted(),
         Verdict::Unsure => match classifier.classify(text, ctx).await {
@@ -283,7 +296,6 @@ static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
         r"\b(?:workflow\w*|akiş\w*|eylem\w*|\w+(?:d|t)(?:i|u|ü)ğ(?:i|u|ü)n\w*|",
         r"yaptin|çağirdin|çaliştirdin|kaydettin|başlattin|açtin|",
         r"did you do|have you done|you did|you stored|you saved|you ran|",
-        r"i told you|i said to you|what did i (?:tell|say to) you|",
         r"(?:last|previous) session|son oturum\w*|geçen oturum\w*)\b"
     ))
 });
@@ -307,7 +319,7 @@ static APPEND: LazyLock<Regex> =
     LazyLock::new(|| re(r"\b(?:ekle\w*|append\w*|add (?:it |this |that )?to)\b|\bgünlük not"));
 static WRITE: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r"\b(?:kaydet\w*|remember|hatirla|note that|not al|record|save|store|",
+        r"\b(?:kaydet|kaydeder misin|kaydetsene|kaydedin|kaydedelim|kaydetmeni\w*|remember|hatirla|note that|not al|record|save|store|",
         r"oluştur\w*|create|ekle\w*|append|make a note|aklinda tut\w*|keep in mind)\b"
     ))
 });
@@ -343,6 +355,49 @@ static MEMORY_VERB: LazyLock<Regex> = LazyLock::new(|| {
         r"\b(?:remember|recall|hatirla\w*|kaydet\w*|forget|unut\w*|do you know|what do (?:we|you) know|biliyor musun)\b",
     )
 });
+
+/// "I told you …": a recall with no command word in front.
+static TOLD: LazyLock<Regex> =
+    LazyLock::new(|| re(r"\b(?:i told you|i said to you|ben sana (?:ne )?söyle\w*)\b"));
+/// A source named as the place to look: "Honcho'daki", "in my vault",
+/// "notlarımda", "the glossary". Naming a source this way is a clear ask.
+static SOURCE: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"\b(?:(?:in|from|on|through) (?:my |the |your )?(?:obsidian|vault|honcho|notes)|",
+        r"my (?:obsidian|vault|notes)|(?:honcho|obsidian|vault)'?(?:da|de|ta|te|daki|deki|taki|teki|dan|den|tan|ten|ya|ye|um|umda|unda|unu)|",
+        r"notlar(?:im|ima|imi|imda|imdan|imdaki)|notum\w*|glossary\w*|knowledge (?:base|bundles?|concepts?)|project knowledge)\b"
+    ))
+});
+/// Words that clearly ask memory: a memory verb, Sohi's own past saves and
+/// sessions, or a source named as the place to look.
+static CLEAR: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"\b(?:recall|remember|remind me|hatirla\w*|what do you (?:know|remember) about|",
+        r"kaydettiğim\w*|kaydettiklerim\w*|kaydettiğin\w*|kaydettin\w*|you (?:stored|saved|remembered)|",
+        r"(?:last|previous) session|son oturum\w*|geçen oturum\w*|in (?:my |your )?memory|hafiza\w*|",
+        r"saved (?:facts?|memories|workflows?)|i told you|i said to you)\b"
+    ))
+});
+
+/// Whether the words clearly ask memory. A typed request or a task opens
+/// the memory slot only then; a memory tool is already a memory request.
+pub fn clear(text: &str) -> bool {
+    let folded = fold(text);
+    CLEAR.is_match(&folded) || SOURCE.is_match(&folded)
+}
+
+/// A question about saved workflows, which the workflow list answers.
+pub fn lists_workflows(text: &str) -> bool {
+    match rules(text, &Context::default()) {
+        Verdict::Memory(route, _) => {
+            route.owner == Owner::Local
+                && route.op == Op::Read
+                && route.kind == Kind::Workflow
+                && !RUN.is_match(&fold(text))
+        }
+        _ => false,
+    }
+}
 
 /// The owner the words name, and the rule that saw it.
 fn named_owner(folded: &str, ctx: &Context) -> Option<(Owner, &'static str)> {
@@ -399,7 +454,7 @@ fn kind(owner: Owner, folded: &str) -> Kind {
 /// What to search for: the words after "recall" or "what did I tell you
 /// about", else the request without its end mark.
 fn payload(text: &str) -> String {
-    match crate::engine::memory_command(text) {
+    match command(text) {
         Some((_, words)) => words.to_owned(),
         _ => text
             .trim()
@@ -428,6 +483,12 @@ pub fn rules(text: &str, ctx: &Context) -> Verdict {
         }
         return Verdict::Memory(route, "delete");
     }
+    // "Recall …", "do you remember …", "I told you …" with no source named
+    // read every source, as before the router.
+    let recalls = matches!(command(text), Some((false, _))) || TOLD.is_match(&folded);
+    if recalls && !SOURCE.is_match(&folded) && !HONCHO.is_match(&folded) {
+        return Verdict::Memory(Route::everywhere(text), "recall command");
+    }
     // "Read this, and save it to Honcho too": route the read, save after.
     let save_after = SAVE_TO_HONCHO.find(&folded);
     let rest = match save_after {
@@ -451,13 +512,11 @@ pub fn rules(text: &str, ctx: &Context) -> Verdict {
         }
         return Verdict::NotMemory;
     }
-    match crate::engine::memory_command(text) {
+    match command(text) {
         Some((true, _)) => {
             return Verdict::Memory(Route::new(Owner::Local, Op::Write, text), "save command")
         }
-        Some((false, _)) => {
-            return Verdict::Memory(Route::new(Owner::Local, Op::Read, text), "recall command")
-        }
+        Some((false, _)) => return Verdict::Memory(Route::everywhere(text), "recall command"),
         None => {}
     }
     if MEMORY_VERB.is_match(&folded) {
@@ -465,4 +524,51 @@ pub fn rules(text: &str, ctx: &Context) -> Verdict {
     } else {
         Verdict::NotMemory
     }
+}
+
+/// The old local memory commands, still the run path's save. `Some((true, text))` saves, `Some((false, query))`
+/// recalls. Case and lead-ins do not matter. "Remember how you did that" is a
+/// workflow command and is handled before this.
+pub fn command(goal: &str) -> Option<(bool, &str)> {
+    static RECALL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)^(?:recall|what did i (?:tell|say to) you about|what do you (?:remember|know) about|",
+            r"do you remember(?: what i (?:said|told you) about)?|remind me (?:what i said )?about)\s+(?P<q>.+)$"
+        ))
+        .unwrap()
+    });
+    let text = crate::utterance::lead(goal);
+    let head = text.get(..9).unwrap_or_default();
+    if head.eq_ignore_ascii_case("remember ") {
+        let rest = text[9..].trim_start();
+        // "Remember when ...", "remember how you did that" and similar are
+        // reminiscence or workflow requests. Leave them to the classifier.
+        let first = rest
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if matches!(
+            first.as_str(),
+            "how" | "when" | "where" | "why" | "what" | "who" | "if" | "whether" | "back"
+        ) {
+            return None;
+        }
+        let rest = if rest
+            .get(..5)
+            .is_some_and(|w| w.eq_ignore_ascii_case("that "))
+        {
+            rest[5..].trim_start()
+        } else {
+            rest
+        };
+        return (!rest.is_empty()).then_some((true, rest));
+    }
+    let found = RECALL.captures(text)?;
+    let query = found
+        .name("q")?
+        .as_str()
+        .trim_end_matches(['?', '.', '!'])
+        .trim();
+    (!query.is_empty()).then_some((false, query))
 }
