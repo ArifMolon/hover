@@ -1483,7 +1483,10 @@ async fn decisions(
             .collect();
         let intent = if text.contains("iliştir") {
             "remember_fact"
-        } else if text.contains("gözden geçir") {
+        } else if ["gözden geçir", "temizle", "ayıkla"]
+            .iter()
+            .any(|marker| text.contains(marker))
+        {
             "recall_fact"
         } else {
             "conversation"
@@ -1645,46 +1648,61 @@ async fn an_unsure_spoken_read_is_decided_by_decision_two() {
     assert_eq!(calls_for(&calls, "memory", said), 0);
 }
 
-/// Decision 2 off, or not sure: the main model answers in JSON. Decision 2
-/// sure it is not memory: the main model is not asked.
+/// A spoken recall never waits on the main model: with Decision 2 off or
+/// unsure, the words the rules leave unsure read every source, as before.
 #[tokio::test]
-async fn the_main_model_answers_when_decision_two_cannot() {
-    // Off in Connections: only the main model is asked.
+async fn a_spoken_recall_never_waits_on_the_main_model() {
+    // Decision 2 off in Connections: no model is asked at all.
     let (mut rt, events, _dir, calls) = runtime_with_models(false);
     let sources = with_sources(&mut rt);
     let said = "Honcho'daki hobi tercihlerimi gözden geçir.";
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
     reflexdesk::tools::client_tool(&rt, "recall_memory", json!({"query":said}))
         .await
         .unwrap();
-    assert_eq!(asked(&sources), ["honcho"]);
-    assert_eq!(
-        events_named(&events, "memory_route")[0]["name"],
-        "main model"
-    );
     assert_eq!(calls_for(&calls, "memory", said), 0);
-    assert_eq!(calls_for(&calls, "model", said), 1);
+    assert_eq!(calls_for(&calls, "model", said), 0);
+    assert_eq!(asked(&sources), ["knowledge", "notes", "honcho"]);
+    assert_eq!(events_named(&events, "memory_route")[0]["owner"], "all");
 
-    // On, but not sure: the main model is asked after it.
-    let (mut rt, events, _dir, calls) = runtime_with_models(true);
-    let sources = with_sources(&mut rt);
+    // On, but not sure: still no main model.
+    let (mut rt, _events, _dir, calls) = runtime_with_models(true);
+    with_sources(&mut rt);
     let said = "Honcho'daki eski adresimi temizle.";
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
     reflexdesk::tools::client_tool(&rt, "recall_memory", json!({"query":said}))
         .await
         .unwrap();
-    assert_eq!(asked(&sources), ["honcho"]);
-    assert_eq!(
-        events_named(&events, "memory_route")[0]["name"],
-        "main model"
-    );
+    assert_eq!(calls_for(&calls, "memory", said), 1);
+    assert_eq!(calls_for(&calls, "model", said), 0);
+}
+
+/// On the run path the main model answers in JSON when Decision 2 is not
+/// sure; when Decision 2 is sure it is not memory, the main model is not
+/// asked.
+#[tokio::test]
+async fn the_main_model_answers_on_the_run_path_when_decision_two_is_unsure() {
+    let (mut rt, _events, _dir, calls) = runtime_with_models(true);
+    let sources = with_sources(&mut rt);
+    let said = "Honcho'daki eski telefonumu temizle.";
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+    let reply = rt
+        .run("c4".into(), said.into(), Origin::Local)
+        .await
+        .unwrap();
     assert_eq!(calls_for(&calls, "memory", said), 1);
     assert_eq!(calls_for(&calls, "model", said), 1);
+    assert_eq!(asked(&sources), ["honcho"]);
+    assert_eq!(
+        reply["trace"]["memory"],
+        json!(["honcho · read · model main model"])
+    );
 
-    // Sure it is not memory: the chain ends there.
     let (rt, _events, _dir, calls) = runtime_with_models(true);
     let said = "Obsidian'daki taslağı ayıkla.";
-    reflexdesk::tools::client_tool(&rt, "recall_memory", json!({"query":said}))
-        .await
-        .unwrap();
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+    let _ = rt.run("c5".into(), said.into(), Origin::Local).await;
+    assert_eq!(calls_for(&calls, "intent", said), 1);
     assert_eq!(calls_for(&calls, "memory", said), 1);
     assert_eq!(calls_for(&calls, "model", said), 0);
 }

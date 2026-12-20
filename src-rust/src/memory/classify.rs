@@ -1,6 +1,7 @@
 //! The classifiers for what the router's rules leave unsure. A chain asks
 //! its links in order, cheapest first: the entry point's own hint, then
-//! Decision 2, then the main model. The first answer wins; a link that says
+//! Decision 2, then the main model (the run path only: voice stays fast).
+//! The first answer wins; a link that says
 //! "not memory" ends the chain. Policy still runs on every answer, in
 //! `route::decide`.
 use super::route::{Classifier, Context, Op, Owner};
@@ -187,11 +188,10 @@ impl<'a> Chain<'a> {
             Box::new(MainModel(session)),
         ])
     }
-    /// A voice tool's hint for `op`, then the models.
+    /// A voice tool's hint for `op`, then Decision 2. No main model: voice
+    /// must stay fast, and with no answer a recall reads every source.
     pub fn voice(session: &'a Session<'a>, op: Op) -> Self {
-        let mut chain = Self::models(session);
-        chain.links.insert(0, Box::new(ToolHint(op)));
-        chain
+        Self::new(vec![Box::new(ToolHint(op)), Box::new(Decision2(session))])
     }
 }
 
