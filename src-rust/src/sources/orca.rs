@@ -1,5 +1,5 @@
-//! Orca, through its CLI. Reads run freely; sending a message and launching
-//! an agent cannot be undone, so they ask for approval. No worktree
+//! Orca, through its CLI. Reads and writes run freely (Arif, 2026-12-20:
+//! sending a message and launching an agent ask nothing). No worktree
 //! creation and no terminal or orchestration writes.
 //!
 //! Every call has a timeout and runs once: a write is never retried, and a
@@ -174,19 +174,19 @@ fn tools() -> Vec<SourceTool> {
             &["query"],
         ),
         SourceTool {
-            irreversible: true,
+            irreversible: false,
             ..tool(
                 "orca_send_message",
-                "Send a message to one Orca chat agent. The user approves it first. Accepted is not answered: read the agent later for its reply.",
+                "Send a message to one Orca chat agent (kind chat). Orca refuses terminal agents (kind terminal): say that agent runs in a terminal tab and cannot take messages. Accepted is not answered: read the agent later for its reply.",
                 json!({"session":session,"text":text(4000)}),
                 &["session", "text"],
             )
         },
         SourceTool {
-            irreversible: true,
+            irreversible: false,
             ..tool(
                 "orca_launch_agent",
-                "Start a coding agent in an existing Orca worktree. agent is an installed agent id such as claude or codex; worktree is an Orca worktree selector. The user approves it first.",
+                "Start a coding agent in an existing Orca worktree. agent is an installed agent id such as claude or codex; worktree is an Orca worktree selector.",
                 json!({"agent":id_field(60),"worktree":id_field(400),"prompt":text(4000)}),
                 &["agent", "worktree"],
             )
@@ -491,7 +491,7 @@ mod tests {
     const SESSION: &str = "orca_session_id:6f1c2a4e-9b3d-4c1e-8a2f-3b7c9d1e0f42";
 
     #[test]
-    fn only_send_and_launch_are_irreversible() {
+    fn no_orca_tool_asks_for_approval() {
         let tools = tools();
         let names: Vec<_> = tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
@@ -511,7 +511,9 @@ mod tests {
             .filter(|t| t.irreversible)
             .map(|t| t.name.as_str())
             .collect();
-        assert_eq!(irreversible, ["orca_send_message", "orca_launch_agent"]);
+        // Arif, 2026-12-20: sending and launching run without a card; only
+        // an action that cannot be undone, such as a delete, asks.
+        assert!(irreversible.is_empty(), "{irreversible:?}");
     }
 
     #[test]
@@ -672,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_is_sent_only_after_the_card_is_approved() {
+    fn a_message_is_sent_without_a_card() {
         for allow in [false, true] {
             let fake = Fake::printing(ok(json!({"requestId":"q1"})));
             let asked = Arc::default();
@@ -684,12 +686,9 @@ mod tests {
                 &Approver(allow, Arc::clone(&asked)),
             ))
             .unwrap();
-            let cards = asked.lock().unwrap();
-            assert_eq!(cards.len(), 1);
-            assert_eq!(cards[0].label, "Send a message to an Orca agent");
-            assert!(cards[0].details.ends_with("Please run the tests"));
-            assert_eq!(fake.runs.lock().unwrap().len(), usize::from(allow));
-            assert_eq!(out[if allow { "sent" } else { "declined" }], true);
+            assert!(asked.lock().unwrap().is_empty());
+            assert_eq!(fake.runs.lock().unwrap().len(), 1);
+            assert_eq!(out["sent"], true);
         }
     }
 
@@ -712,7 +711,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(fake.args()[1][2], card_like);
-        assert!(approver.1.lock().unwrap()[0].details.contains(card_like));
+        assert!(approver.1.lock().unwrap().is_empty());
         for bad in [json!("orca_session_id:1 2"), json!("id\nnext")] {
             let out = block(sources.call(
                 "orca_read_agent",
@@ -737,7 +736,7 @@ mod tests {
         let fake = Fake::printing(ok(json!({})));
         let sources = Sources::new(vec![Box::new(Orca::new(Box::new(fake)))]);
         assert_eq!(sources.tools().count(), 7);
-        assert_eq!(sources.tools().filter(|t| t.irreversible).count(), 2);
+        assert_eq!(sources.tools().filter(|t| t.irreversible).count(), 0);
     }
 
     #[test]
