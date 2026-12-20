@@ -112,6 +112,30 @@ pub(crate) fn memory_command(goal: &str) -> Option<(bool, &str)> {
     (!query.is_empty()).then_some((false, query))
 }
 
+/// What the run path does with memory words. A read is the router's; a
+/// save keeps the old "remember …" command until writes are routed too.
+pub(crate) enum MemoryCall<'a> {
+    Read(crate::memory::route::Route, &'static str),
+    Save(&'a str),
+}
+
+/// The run path's memory step, by local rules only: no model is asked.
+pub(crate) fn memory_call(goal: &str) -> Option<MemoryCall<'_>> {
+    use crate::memory::route::{rules, Context, Op, Owner, Route, Verdict};
+    if let Verdict::Memory(route, rule) = rules(goal, &Context::default()) {
+        if route.op == Op::Read {
+            return Some(MemoryCall::Read(route, rule));
+        }
+    }
+    match memory_command(goal)? {
+        (true, text) => Some(MemoryCall::Save(text)),
+        (false, _) => Some(MemoryCall::Read(
+            Route::new(Owner::Local, Op::Read, goal),
+            "recall command",
+        )),
+    }
+}
+
 /// The on-screen caption helper used for recordings: "label Step one".
 /// A sentence about labelling something ("label this email as urgent") is
 /// ordinary work and is not a caption.
@@ -2641,10 +2665,20 @@ impl Run<'_> {
         }
         if self.origin == Origin::Mcp {
             ensure!(c.p.screen, "Desktop access is off for connected clients");
-            ensure!(memory_command(goal).is_none(), "Memory is local only");
+            ensure!(memory_call(goal).is_none(), "Memory is local only");
         }
-        if let Some((save, text)) = memory_command(goal) {
-            return engine.memory(save, text).await;
+        match memory_call(goal) {
+            Some(MemoryCall::Read(route, rule)) => {
+                let by = crate::memory::route::By::Rule(rule);
+                let mut found = engine.read_memory(Some(&route), by, goal).await?;
+                // The trace names the source; the reply does not.
+                if let Some(found) = found.as_object_mut() {
+                    found.remove("route");
+                }
+                return Ok(found);
+            }
+            Some(MemoryCall::Save(text)) => return engine.memory(true, text).await,
+            None => {}
         }
         if let Some(text) = caption_command(goal) {
             ensure!(self.origin == Origin::Local, "Local command only");

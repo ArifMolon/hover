@@ -162,6 +162,7 @@ async fn requests_that_are_not_memory_are_left_to_their_own_tools() {
         "Şu anki klasörde hangi dosyalar var?",
         "Bu kayıt oturumunu duraklat.",
         "Open Safari and search for flights",
+        "Open Notes and start a new note titled Packing List with socks, charger and passport.",
         "Turn the volume down a bit",
     ] {
         assert!(route(said, &never).await.is_none(), "{said}");
@@ -388,4 +389,98 @@ async fn the_voice_source_still_answers_when_the_words_name_no_owner() {
     let routes = events_named(&events, "memory_route");
     assert_eq!(routes[0]["owner"], "knowledge");
     assert_eq!(routes[0]["by"], "model");
+}
+
+/// A typed request or a task: the run path routes with the same rules, and
+/// the trace says owner, op and that a local rule decided.
+#[tokio::test]
+async fn a_typed_memory_read_is_routed_and_traced_without_a_model() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    let sources = with_sources(&mut rt);
+    let reply = rt
+        .run(
+            "t1".into(),
+            "What language do I prefer for replies?".into(),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    assert_eq!(asked(&sources), ["honcho"]);
+    assert_eq!(reply["route"], "memory.recall");
+    assert_eq!(reply["matches"][0]["body"], "Replies in Turkish, short.");
+    assert_eq!(
+        reply["trace"]["memory"],
+        json!(["honcho · read · local rule preference"])
+    );
+    assert_eq!(reply["trace"]["decision_calls"], 0);
+    assert_eq!(reply["trace"]["executor_calls"], 0);
+}
+
+#[tokio::test]
+async fn speaking_and_typing_the_same_words_read_the_same_source() {
+    for (n, said) in [
+        "What language do I prefer for replies?",
+        "Bu projedeki mimari kararlar neydi?",
+        "Obsidian'da toplantı notlarımı ara.",
+        "What did you do in the last session?",
+        "Hangi workflow'lar kayıtlı?",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut rt, events, _dir) = runtime_with(Prefs::default());
+        let spoken = with_sources(&mut rt);
+        reflexdesk::tools::client_tool(&rt, "recall_memory", json!({"query":said}))
+            .await
+            .unwrap();
+        let voice_owner = events_named(&events, "memory_route")[0]["owner"].clone();
+
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let typed = with_sources(&mut rt);
+        let reply = rt
+            .run(format!("t{n}"), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(asked(&spoken), asked(&typed), "{said}");
+        let note = reply["trace"]["memory"][0].as_str().unwrap().to_owned();
+        assert!(
+            note.starts_with(&format!(
+                "{} · read · local rule",
+                voice_owner.as_str().unwrap()
+            )),
+            "{said}: {note}"
+        );
+    }
+}
+
+/// An outside MCP client reaches no memory source, by any wording.
+#[tokio::test]
+async fn mcp_clients_still_cannot_reach_memory() {
+    let prefs = Prefs {
+        screen: true,
+        ..Prefs::default()
+    };
+    let (mut rt, _events, _dir) = runtime_with(prefs);
+    let sources = with_sources(&mut rt);
+    for (n, said) in [
+        "Honcho'daki bilgilerimi özetle.",
+        "What language do I prefer for replies?",
+        "recall my locker code",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let error = rt
+            .run(format!("m{n}"), said.into(), Origin::Mcp)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Memory is local only", "{said}");
+    }
+    assert!(asked(&sources).is_empty());
+    let call = json!({"name":"recall_memory","arguments":{"query":"x"}});
+    let access = reflexdesk::mcp::Access {
+        desktop: true,
+        research: true,
+    };
+    assert!(reflexdesk::tools::McpCall::parse(&call, access).is_err());
 }

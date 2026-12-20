@@ -323,6 +323,11 @@ static QUESTION: LazyLock<Regex> = LazyLock::new(|| {
         r"\b(?:ne|neydi|nedir|neler|hangi\w*|nasil|nerede|nereye|kaç|kim)\b"
     ))
 });
+/// A request that starts by opening an app is desktop work, whatever it
+/// then reads ("Open Notes and …").
+static OPEN_APP: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"^(?:please |can you |could you )?(?:open|launch|start|switch to|go to)\b")
+});
 /// A memory verb with no owner: a model may know where it goes.
 static MEMORY_VERB: LazyLock<Regex> = LazyLock::new(|| {
     re(
@@ -416,7 +421,9 @@ pub fn rules(text: &str, ctx: &Context) -> Verdict {
         None => folded.clone(),
     };
     if let Some((owner, rule)) = named_owner(&rest, ctx) {
-        if let Some(op) = op(&rest, owner, rule) {
+        if let Some(op) =
+            op(&rest, owner, rule).filter(|&op| !(op == Op::Read && OPEN_APP.is_match(&rest)))
+        {
             let mut route = Route::new(owner, op, text);
             if op == Op::Read {
                 if save_after.is_some() && owner != Owner::Honcho {

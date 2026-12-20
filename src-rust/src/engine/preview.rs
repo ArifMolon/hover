@@ -100,8 +100,10 @@ pub fn preview(request: &str, context: Context) -> Preview {
     if goal.eq_ignore_ascii_case("status") {
         return fixed("status", "");
     }
-    if let Some((save, text)) = memory_command(goal) {
-        return fixed(if save { "memory.save" } else { "memory.recall" }, text);
+    match memory_call(goal) {
+        Some(MemoryCall::Read(route, _)) => return fixed("memory.recall", route.payload),
+        Some(MemoryCall::Save(text)) => return fixed("memory.save", text),
+        None => {}
     }
     if let Some(text) = caption_command(goal) {
         return fixed("debug.label", text);
