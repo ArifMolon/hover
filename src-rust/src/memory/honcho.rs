@@ -1,10 +1,11 @@
-//! Honcho: what the user's other assistants learned about the user, read
-//! from a Honcho server. Read only: writes stay in the local store until a
-//! memory router decides where they go. The peer card also gives a short
-//! profile that the instructions carry, fetched in the background.
+//! Honcho: what the user's other assistants learned about the user, kept on
+//! a Honcho server as conclusions the configured peer holds about itself.
+//! A stated preference is saved here and a conclusion can be forgotten by
+//! id. The peer card also gives a short profile that the instructions
+//! carry, fetched in the background.
 use super::{bound, Access, Hit, MemorySource};
 use crate::{guard, guard::Redactor, settings};
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,6 +19,11 @@ pub const NAME: &str = "honcho";
 const MAX_HITS: usize = 5;
 /// One recall's HTTP call, under the seam's own limit.
 const RECALL_LIMIT: Duration = Duration::from_millis(1500);
+/// One save's POST. With `CHECK_LIMIT` it stays under the seam's limit, so
+/// the check runs before the seam gives up and keeps the fact locally.
+const SAVE_LIMIT: Duration = Duration::from_millis(1000);
+/// The one query that looks for a timed-out save.
+const CHECK_LIMIT: Duration = Duration::from_millis(700);
 /// One peer card fetch; nothing waits for it.
 const CARD_LIMIT: Duration = Duration::from_secs(5);
 /// How often the profile is fetched again.
@@ -81,22 +87,26 @@ impl Honcho {
         Ok(card.peer_card.unwrap_or_default())
     }
 
-    /// Semantic search of what Honcho concluded about the peer.
-    async fn query(&self, query: &str) -> Result<Vec<Hit>> {
+    /// Semantic search of what Honcho concluded about the peer; `limit`
+    /// replaces the client's own when given.
+    async fn conclusions(&self, query: &str, limit: Option<Duration>) -> Result<Vec<Conclusion>> {
         let peer = &self.config.peer;
-        let found: Vec<Conclusion> = self
+        let mut request = self
             .http
             .post(self.url(&["conclusions", "query"])?)
             .json(&json!({
                 "query": query,
                 "top_k": MAX_HITS,
                 "filters": {"observer": peer, "observed": peer},
-            }))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+            }));
+        if let Some(limit) = limit {
+            request = request.timeout(limit);
+        }
+        Ok(request.send().await?.error_for_status()?.json().await?)
+    }
+
+    async fn query(&self, query: &str) -> Result<Vec<Hit>> {
+        let found = self.conclusions(query, None).await?;
         Ok(found
             .into_iter()
             .take(MAX_HITS)
@@ -109,6 +119,37 @@ impl Honcho {
                 read_only: false,
             })
             .collect())
+    }
+
+    /// Posts one conclusion the peer holds about itself.
+    async fn post(&self, text: &str) -> Result<Value> {
+        let peer = &self.config.peer;
+        let made: Vec<Conclusion> = self
+            .http
+            .post(self.url(&["conclusions"])?)
+            .timeout(SAVE_LIMIT)
+            .json(&json!({"conclusions": [
+                {"content": text, "observer_id": peer, "observed_id": peer}
+            ]}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let made = made
+            .into_iter()
+            .next()
+            .context("Honcho made no conclusion")?;
+        Ok(made.id)
+    }
+
+    /// The id of a conclusion with exactly `text`, if one check finds it.
+    async fn landed(&self, text: &str) -> Option<Value> {
+        let found = self.conclusions(text, Some(CHECK_LIMIT)).await.ok()?;
+        found
+            .into_iter()
+            .find(|c| c.content.trim() == text)
+            .map(|c| c.id)
     }
 }
 
@@ -128,27 +169,19 @@ impl MemorySource for Honcho {
         }
         self.query(query).await
     }
-    /// A conclusion the configured peer holds about itself.
+    /// A conclusion the configured peer holds about itself. A POST that
+    /// times out may still land, so one query looks for it before the error
+    /// sends the fact elsewhere.
     async fn save(&self, text: &str) -> Result<Value> {
         let text = text.trim();
         ensure!(!text.is_empty(), "Nothing to save");
-        let peer = &self.config.peer;
-        let made: Vec<Conclusion> = self
-            .http
-            .post(self.url(&["conclusions"])?)
-            .json(&json!({"conclusions": [
-                {"content": text, "observer_id": peer, "observed_id": peer}
-            ]}))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
-        let made = made
-            .into_iter()
-            .next()
-            .context("Honcho made no conclusion")?;
-        Ok(made.id)
+        match self.post(text).await {
+            Err(e) if timed_out(&e) => match self.landed(text).await {
+                Some(id) => Ok(id),
+                None => bail!("Honcho did not answer in time; it may still keep this"),
+            },
+            saved => saved,
+        }
     }
     /// Deletes the conclusion; `false` when Honcho has none with that id.
     async fn forget(&self, id: &Value) -> Result<bool> {
@@ -164,6 +197,12 @@ impl MemorySource for Honcho {
         answer.error_for_status()?;
         Ok(true)
     }
+}
+
+fn timed_out(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(reqwest::Error::is_timeout)
 }
 
 /// The user's profile from the peer card, ready for the instructions.
@@ -533,6 +572,80 @@ mod tests {
             .await
             .is_err());
         assert!(honcho.forget(&json!(7)).await.is_err());
+    }
+
+    /// A POST that lands but answers after the save's limit.
+    fn slow_post(found: &'static str) -> Vec<fake::Answer> {
+        vec![
+            fake::Answer {
+                matches: "/conclusions HTTP",
+                status: 201,
+                reply: CREATED,
+                delay: Duration::from_secs(5),
+            },
+            fake::Answer {
+                matches: "/conclusions/query HTTP",
+                status: 200,
+                reply: found,
+                delay: Duration::ZERO,
+            },
+        ]
+    }
+
+    fn posts(server: &fake::Server) -> Vec<String> {
+        let requests = server.requests.lock().unwrap();
+        requests.iter().map(|(line, _)| line.clone()).collect()
+    }
+
+    /// R02 review L1: a save that times out but landed is found by one
+    /// check, so it is not kept a second time on the device.
+    #[tokio::test]
+    async fn a_timed_out_save_that_landed_is_found_once() {
+        let found = r#"[
+            {"id":"c_old","content":"Prefers tea","observer_id":"ayse","observed_id":"ayse"},
+            {"id":"c_new","content":" Bana kısa cevap ver. ","observer_id":"ayse","observed_id":"ayse"}
+        ]"#;
+        let server = fake::serve_each(slow_post(found)).await;
+        let honcho = Honcho::new(config(&server.url));
+        let start = Instant::now();
+        let id = honcho.save("Bana kısa cevap ver.").await.unwrap();
+        assert!(
+            start.elapsed() < super::super::SOURCE_LIMIT,
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(id, json!("c_new"));
+        assert_eq!(
+            posts(&server),
+            [
+                "POST /v3/workspaces/my%20space/conclusions HTTP/1.1",
+                "POST /v3/workspaces/my%20space/conclusions/query HTTP/1.1"
+            ]
+        );
+        let check: Value = serde_json::from_str(&server.requests.lock().unwrap()[1].1).unwrap();
+        assert_eq!(check["query"], "Bana kısa cevap ver.");
+        assert_eq!(
+            check["filters"],
+            json!({"observer":"ayse","observed":"ayse"})
+        );
+    }
+
+    /// Not found by the check: an error that says Honcho may still keep it,
+    /// inside the seam's limit, and never a second POST.
+    #[tokio::test]
+    async fn a_timed_out_save_not_found_says_honcho_may_keep_it() {
+        assert!(SAVE_LIMIT + CHECK_LIMIT < super::super::SOURCE_LIMIT);
+        let server = fake::serve_each(slow_post(SIX)).await;
+        let honcho = Honcho::new(config(&server.url));
+        let start = Instant::now();
+        let error = honcho.save("Bana kısa cevap ver.").await.unwrap_err();
+        assert!(
+            start.elapsed() < super::super::SOURCE_LIMIT,
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(error.to_string().contains("may still"), "{error}");
+        assert_eq!(posts(&server).len(), 2);
     }
 
     const CARD: &str = r#"{"peer_card":[
