@@ -670,10 +670,45 @@ mod tests {
         }
     }
 
-    struct FakeApprover(bool);
-    impl Approve for FakeApprover {
-        fn approve<'a>(&'a self, _ask: &'a Ask) -> BoxFuture<'a, Result<bool>> {
-            let allow = self.0;
+    /// Every executor test approves through this. The production card takes
+    /// the run lock itself, so a run that asks while holding it fails live
+    /// (lesson `approval-card-takes-run-lock`); here the test panics instead.
+    /// Runs must use `lock` as their `Interlock`.
+    struct TestApprover {
+        lock: Arc<Interlock>,
+        allow: bool,
+        asked: Arc<Mutex<Vec<(String, String)>>>,
+    }
+    impl TestApprover {
+        fn new(allow: bool) -> Self {
+            Self::on(&Arc::default(), allow)
+        }
+        fn on(lock: &Arc<Interlock>, allow: bool) -> Self {
+            Self {
+                lock: lock.clone(),
+                allow,
+                asked: Default::default(),
+            }
+        }
+        fn asking(allow: bool, asked: &Arc<Mutex<Vec<(String, String)>>>) -> Self {
+            Self {
+                asked: asked.clone(),
+                ..Self::new(allow)
+            }
+        }
+    }
+    impl Approve for TestApprover {
+        fn approve<'a>(&'a self, ask: &'a Ask) -> BoxFuture<'a, Result<bool>> {
+            let ticket = self
+                .lock
+                .begin()
+                .expect("asked for approval while holding the run lock");
+            self.lock.finish(ticket);
+            self.asked
+                .lock()
+                .unwrap()
+                .push((ask.label.clone(), ask.details.clone()));
+            let allow = self.allow;
             Box::pin(async move { Ok(allow) })
         }
     }
@@ -682,7 +717,7 @@ mod tests {
     async fn runs_decision_then_tool_and_marks_only_missing_mechanical_activity_stale() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        let interlock = Interlock::default();
+        let interlock = Arc::new(Interlock::default());
         let ui_calls = Arc::new(Mutex::new(vec![]));
         let tool_calls = Arc::new(Mutex::new(vec![]));
 
@@ -782,7 +817,7 @@ mod tests {
                 calls: tool_calls.clone(),
             },
             decider: &FakeDecider,
-            approver: &FakeApprover(true),
+            approver: &TestApprover::on(&interlock, true),
             redactor: &Redactor::default(),
         };
         let outcome = run_taught_flow(&flow, &Map::new(), &deps).await.unwrap();
@@ -826,7 +861,7 @@ mod tests {
                 calls: tool_calls.clone(),
             },
             decider: &FakeDecider,
-            approver: &FakeApprover(false),
+            approver: &TestApprover::on(&interlock, false),
             redactor: &Redactor::default(),
         };
         assert!(matches!(
@@ -836,7 +871,7 @@ mod tests {
         assert!(tool_calls.lock().unwrap().is_empty());
 
         let allowed = RunDeps {
-            approver: &FakeApprover(true),
+            approver: &TestApprover::on(&interlock, true),
             ..denied
         };
         assert!(matches!(
@@ -849,26 +884,6 @@ mod tests {
         assert_eq!(tool_calls.lock().unwrap()[0].1["prompt"], "Fix navbar");
     }
 
-    /// The production approver opens the confirmation card, which takes the
-    /// run lock itself. A run must not hold the lock while it asks.
-    struct LockCheckingApprover {
-        lock: Arc<Interlock>,
-        saw_free: Arc<Mutex<Vec<bool>>>,
-    }
-    impl Approve for LockCheckingApprover {
-        fn approve<'a>(&'a self, _ask: &'a Ask) -> BoxFuture<'a, Result<bool>> {
-            let free = match self.lock.begin() {
-                Some(t) => {
-                    self.lock.finish(t);
-                    true
-                }
-                None => false,
-            };
-            self.saw_free.lock().unwrap().push(free);
-            Box::pin(async move { Ok(free) })
-        }
-    }
-
     #[tokio::test]
     async fn releases_the_run_lock_while_asking_for_approval() {
         let dir = tempfile::tempdir().unwrap();
@@ -876,7 +891,7 @@ mod tests {
         let lock = Arc::new(Interlock::default());
         let ui_calls = Arc::new(Mutex::new(vec![]));
         let tool_calls = Arc::new(Mutex::new(vec![]));
-        let saw_free = Arc::new(Mutex::new(vec![]));
+        let approver = TestApprover::on(&lock, true);
         let send = Activity {
             id: "send".into(),
             name: "Send reply".into(),
@@ -944,14 +959,11 @@ mod tests {
                 calls: tool_calls.clone(),
             },
             decider: &FakeDecider,
-            approver: &LockCheckingApprover {
-                lock: lock.clone(),
-                saw_free: saw_free.clone(),
-            },
+            approver: &approver,
             redactor: &Redactor::default(),
         };
         let outcome = run_taught_flow(&flow, &Map::new(), &deps).await.unwrap();
-        assert_eq!(*saw_free.lock().unwrap(), vec![true, true]);
+        assert_eq!(approver.asked.lock().unwrap().len(), 2);
         assert!(
             matches!(outcome, RunOutcome::Completed { .. }),
             "{outcome:?}"
@@ -963,21 +975,6 @@ mod tests {
     }
 
     // --- Fixes from review r1 -------------------------------------------
-
-    struct RecordingApprover {
-        allow: bool,
-        asked: Arc<Mutex<Vec<(String, String)>>>,
-    }
-    impl Approve for RecordingApprover {
-        fn approve<'a>(&'a self, ask: &'a Ask) -> BoxFuture<'a, Result<bool>> {
-            self.asked
-                .lock()
-                .unwrap()
-                .push((ask.label.clone(), ask.details.clone()));
-            let allow = self.allow;
-            Box::pin(async move { Ok(allow) })
-        }
-    }
 
     struct FixedTools(Value);
     impl ToolCaller for FixedTools {
@@ -1069,13 +1066,12 @@ mod tests {
         ui: &FakeUi,
         tools: &dyn ToolCaller,
         decider: &dyn DecisionRunner,
-        approver: &dyn Approve,
+        approver: &TestApprover,
         redactor: &Redactor,
     ) -> RunOutcome {
-        let interlock = Interlock::default();
         let deps = RunDeps {
             store,
-            interlock: &interlock,
+            interlock: &approver.lock,
             ui,
             tools,
             decider,
@@ -1126,10 +1122,7 @@ mod tests {
                 &ui(true, &calls),
                 &tools,
                 &FakeDecider,
-                &RecordingApprover {
-                    allow: false,
-                    asked: asked.clone(),
-                },
+                &TestApprover::asking(false, &asked),
                 &red,
             )
             .await;
@@ -1152,10 +1145,7 @@ mod tests {
             &ui(true, &calls),
             &tools,
             &FakeDecider,
-            &RecordingApprover {
-                allow: false,
-                asked: asked.clone(),
-            },
+            &TestApprover::asking(false, &asked),
             &red,
         )
         .await;
@@ -1180,10 +1170,7 @@ mod tests {
             &ui(true, &calls),
             &tools,
             &FakeDecider,
-            &RecordingApprover {
-                allow: false,
-                asked: asked.clone(),
-            },
+            &TestApprover::asking(false, &asked),
             &red,
         )
         .await;
@@ -1216,10 +1203,7 @@ mod tests {
                 calls: Arc::new(Mutex::new(vec![])),
             },
             &FakeDecider,
-            &RecordingApprover {
-                allow: false,
-                asked: asked.clone(),
-            },
+            &TestApprover::asking(false, &asked),
             &Redactor::new(vec!["sk-super-secret-value-123456".into()]),
         )
         .await;
@@ -1249,7 +1233,7 @@ mod tests {
                 calls: Arc::new(Mutex::new(vec![])),
             },
             &FakeDecider,
-            &FakeApprover(true),
+            &TestApprover::new(true),
             &Redactor::default(),
         )
         .await;
@@ -1287,7 +1271,7 @@ mod tests {
                 calls: Arc::new(Mutex::new(vec![])),
             },
             &FakeDecider,
-            &FakeApprover(true),
+            &TestApprover::new(true),
             &Redactor::default(),
         )
         .await;
@@ -1318,7 +1302,7 @@ mod tests {
                 &ui(true, &calls),
                 &tools,
                 &TextDecider(text.into()),
-                &FakeApprover(true),
+                &TestApprover::new(true),
                 &red,
             )
             .await;
@@ -1333,7 +1317,7 @@ mod tests {
             &ui(true, &calls),
             &tools,
             &TextDecider("a".repeat(5_000)),
-            &FakeApprover(true),
+            &TestApprover::new(true),
             &red,
         )
         .await;
@@ -1374,7 +1358,7 @@ mod tests {
             &ui(true, &calls),
             &FixedTools(json!({"done": false, "message": "busy"})),
             &FakeDecider,
-            &FakeApprover(true),
+            &TestApprover::new(true),
             &red,
         )
         .await;
@@ -1389,7 +1373,7 @@ mod tests {
             &ui(true, &calls),
             &FixedTools(json!({"other": 1})),
             &FakeDecider,
-            &FakeApprover(true),
+            &TestApprover::new(true),
             &red,
         )
         .await;
@@ -1404,7 +1388,7 @@ mod tests {
             &ui(true, &calls),
             &FixedTools(json!({"id": "x", "extra": 1})),
             &FakeDecider,
-            &FakeApprover(true),
+            &TestApprover::new(true),
             &red,
         )
         .await;
@@ -1445,7 +1429,7 @@ mod tests {
                 calls: Arc::new(Mutex::new(vec![])),
             },
             &FakeDecider,
-            &FakeApprover(true),
+            &TestApprover::new(true),
             &Redactor::default(),
         )
         .await;
