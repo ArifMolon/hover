@@ -319,6 +319,8 @@ struct State<T> {
     value: Arc<T>,
     built: Option<Instant>,
     busy: bool,
+    /// Bumped by `stale`; a build that saw an older one stays stale.
+    generation: u64,
 }
 
 impl<T: Default + Send + Sync + 'static> Index<T> {
@@ -332,6 +334,7 @@ impl<T: Default + Send + Sync + 'static> Index<T> {
                     value: Arc::default(),
                     built: None,
                     busy: false,
+                    generation: 0,
                 }),
             }),
         }
@@ -352,6 +355,14 @@ impl<T: Default + Send + Sync + 'static> Index<T> {
             }
         }
         state.value.clone()
+    }
+
+    /// Marks the last build stale, so the next reader starts a new one, even
+    /// when a build is running now.
+    pub fn stale(&self) {
+        let mut state = self.inner.state.lock().unwrap();
+        state.built = None;
+        state.generation += 1;
     }
 
     /// Scans and builds now, on this thread.
@@ -377,6 +388,7 @@ impl<T> Drop for Release<'_, T> {
 impl<T> Inner<T> {
     fn refresh(&self) {
         let _release = Release(&self.state);
+        let generation = self.state.lock().unwrap().generation;
         let found = scan(&self.config, self.limits);
         if found.partial {
             eprintln!("Memory folder scan stopped at its time limit");
@@ -384,7 +396,9 @@ impl<T> Inner<T> {
         let value = Arc::new((self.build)(&found));
         let mut state = self.state.lock().unwrap();
         state.value = value;
-        state.built = Some(Instant::now());
+        if state.generation == generation {
+            state.built = Some(Instant::now());
+        }
     }
 }
 
@@ -703,6 +717,33 @@ mod tests {
         let found = scan(&config, limits);
         assert!(found.partial);
         assert!(found.bundles.is_empty());
+    }
+
+    #[test]
+    fn a_stale_mark_during_a_build_still_brings_a_new_one() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static BUILDS: AtomicUsize = AtomicUsize::new(0);
+        let build = |_: &Found| {
+            let n = BUILDS.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 2 {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            n
+        };
+        let index = Index::new(Config::default(), Limits::default(), build);
+        assert_eq!(*index.refresh(), 1);
+        // Fresh: no new build.
+        assert_eq!(*index.current(), 1);
+        index.stale();
+        // Starts build 2; marked stale again while it runs.
+        index.current();
+        std::thread::sleep(Duration::from_millis(50));
+        index.stale();
+        let start = Instant::now();
+        while *index.current() < 3 {
+            assert!(start.elapsed() < Duration::from_secs(5), "never rebuilt");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

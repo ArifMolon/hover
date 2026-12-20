@@ -1,14 +1,18 @@
-//! Obsidian notes: the vaults found under the bound folders, read only and
-//! straight from disk. Recall matches query words against each note's title,
-//! frontmatter `tags` and `aliases`, and body.
+//! Obsidian notes: the vaults found under the bound folders, read straight
+//! from disk. Recall matches query words against each note's title,
+//! frontmatter `tags` and `aliases`, and body. A save writes a new note into
+//! one folder of one vault; an existing note is never changed.
 use super::{
-    bound::{Config, Found, Index, Limits},
+    bound::{Config, Found, Index, Limits, NotesTarget},
     Access, Hit, MemorySource,
 };
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 pub const NAME: &str = "notes";
 
@@ -17,6 +21,13 @@ const FILES_PER_VAULT: usize = 2000;
 const FILE_BYTES: u64 = 256 * 1024;
 const VAULT_DEPTH: usize = 10;
 const READ_ONLY: &str = "Obsidian notes are read-only";
+const NO_DELETE: &str = "Sohi never deletes an Obsidian note";
+/// Characters of a note's file name, before a collision suffix.
+const NAME_CHARS: usize = 80;
+/// Bytes of the same; file systems stop at 255.
+const NAME_BYTES: usize = 200;
+/// Words of a note's first line that name it when it has no `# ` title.
+const TITLE_WORDS: usize = 8;
 const STOP: &[&str] = &[
     "the", "and", "for", "what", "how", "with", "about", "from", "that", "this", "are", "was",
     "does", "did", "which", "who", "when", "where", "why", "our", "its", "bir", "için", "ile",
@@ -35,16 +46,22 @@ struct Note {
 }
 
 #[derive(Default)]
-struct Vaults(Vec<Note>);
+struct Vaults {
+    notes: Vec<Note>,
+    /// Every vault found, for writing.
+    roots: Vec<PathBuf>,
+}
 
 pub struct Notes {
     index: Index<Vaults>,
+    target: Option<NotesTarget>,
 }
 
 impl Notes {
     /// Starts the first scan in the background.
     pub fn new(config: Config) -> Self {
         let notes = Self {
+            target: config.notes.clone(),
             index: Index::new(config, Limits::default(), load),
         };
         notes.index.current();
@@ -53,7 +70,7 @@ impl Notes {
 
     /// Scans and reads the vaults now; returns how many notes are indexed.
     pub fn refresh(&self) -> usize {
-        self.index.refresh().0.len()
+        self.index.refresh().notes.len()
     }
 }
 
@@ -63,17 +80,134 @@ impl MemorySource for Notes {
         NAME
     }
     fn access(&self) -> Access {
-        Access::ReadOnly
+        if self.target.is_some() {
+            Access::Append
+        } else {
+            Access::ReadOnly
+        }
     }
     async fn recall(&self, query: &str) -> Result<Vec<Hit>> {
-        Ok(search(&self.index.current().0, query))
+        Ok(search(&self.index.current().notes, query))
     }
-    async fn save(&self, _: &str) -> Result<Value> {
-        bail!(READ_ONLY)
+    /// Writes `text` as a new note; the vault must have been found by the
+    /// last scan.
+    async fn save(&self, text: &str) -> Result<Value> {
+        let Some(target) = self.target.clone() else {
+            bail!(READ_ONLY)
+        };
+        let vaults = self.index.current();
+        let mut named = vaults
+            .roots
+            .iter()
+            .filter(|root| root.file_name().is_some_and(|n| *n == *target.vault));
+        let (Some(vault), None) = (named.next(), named.next()) else {
+            bail!("No single Obsidian vault named {}", target.vault)
+        };
+        let vault = vault.clone();
+        let text = text.to_owned();
+        let id = tokio::task::spawn_blocking(move || write_note(&vault, &target, &text)).await??;
+        self.index.stale();
+        Ok(id.into())
     }
     async fn forget(&self, _: &Value) -> Result<bool> {
-        bail!(READ_ONLY)
+        bail!(NO_DELETE)
     }
+}
+
+/// Creates `<vault>/<folder>/<title>.md` and returns its id. The folder is
+/// made when missing and must be a real folder right inside the vault; the
+/// file is only ever created, with " 2".." 99" added when the name is taken.
+fn write_note(vault: &Path, target: &NotesTarget, text: &str) -> Result<String> {
+    let dir = vault.join(&target.folder);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => bail!("{} is not a folder", target.folder),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&dir)?,
+        Err(e) => return Err(e.into()),
+    }
+    let real = dir.canonicalize()?;
+    anyhow::ensure!(
+        real.parent() == Some(vault.canonicalize()?.as_path()),
+        "{} is not inside the vault",
+        target.folder
+    );
+    let stem = slug(&title(text));
+    let stem = if stem.is_empty() { dated() } else { stem };
+    for n in 1..100 {
+        let name = if n == 1 {
+            format!("{stem}.md")
+        } else {
+            format!("{stem} {n}.md")
+        };
+        let file = real.join(&name);
+        let open = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file);
+        match open {
+            Ok(mut out) => {
+                out.write_all(format!("{}\n", text.trim_end()).as_bytes())?;
+                let vault_name = vault.file_name().unwrap_or_default().to_string_lossy();
+                let inner = format!("{}/{name}", target.folder);
+                return Ok(note_id(&vault_name, &dir.join(&name), &inner));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    bail!("Too many notes named {stem}")
+}
+
+/// A first `# ` line, else the first words of the first line.
+fn title(text: &str) -> String {
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty());
+    let first = first.unwrap_or_default();
+    match first.strip_prefix("# ") {
+        Some(heading) => heading.to_owned(),
+        None if first == "#" => String::new(),
+        None => first
+            .split_whitespace()
+            .take(TITLE_WORDS)
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+/// Letters, digits, single spaces, `-` and `_`; anything else is a space.
+/// So no separator, no dot and no hidden name survive.
+fn slug(title: &str) -> String {
+    let kept: String = title
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let mut name = String::new();
+    for word in kept.split_whitespace() {
+        let next = if name.is_empty() {
+            word.to_owned()
+        } else {
+            format!(" {word}")
+        };
+        for c in next.chars() {
+            if name.chars().count() == NAME_CHARS || name.len() + c.len_utf8() > NAME_BYTES {
+                return name.trim_end().to_owned();
+            }
+            name.push(c);
+        }
+    }
+    name
+}
+
+/// "Not YYYY-MM-DD HHmm" in local time, for a note with no usable title.
+fn dated() -> String {
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    let format = time::macros::format_description!("[year]-[month]-[day] [hour][minute]");
+    format!("Not {}", now.format(&format).unwrap_or_default())
 }
 
 /// Lowercase for matching. `İ` lowercases to `i` and a combining dot, which
@@ -161,7 +295,10 @@ fn load(found: &Found) -> Vaults {
             }
         }
     }
-    Vaults(notes)
+    Vaults {
+        notes,
+        roots: found.vaults.clone(),
+    }
 }
 
 /// Markdown files of one vault. Hidden entries (`.obsidian`, `.trash`),
@@ -521,6 +658,25 @@ mod tests {
         assert_eq!(hits.len(), 5);
     }
 
+    #[test]
+    fn titles_keep_turkish_letters_and_fit_a_file_name() {
+        assert_eq!(
+            slug(&title("# Çalışma planı: İş/özel\nx")),
+            "Çalışma planı İş özel"
+        );
+        assert_eq!(
+            title("\n  Bugün gördüğümüz rate limit dakikada 100 istekti, not al"),
+            "Bugün gördüğümüz rate limit dakikada 100 istekti, not"
+        );
+        assert_eq!(title("## Two\nx"), "## Two");
+        assert_eq!(slug("## Two"), "Two");
+        // Four-byte letters stop at the byte cap, not the character cap.
+        let wide = slug(&"𝐀".repeat(80));
+        assert!(wide.len() <= NAME_BYTES && wide.chars().count() == NAME_BYTES / 4);
+        assert_eq!(slug(&format!("{} tail", "a".repeat(79))), "a".repeat(79));
+        assert_eq!(slug(" .. / \\ "), "");
+    }
+
     #[tokio::test]
     async fn save_and_forget_are_refused() {
         let root = tempfile::tempdir().unwrap();
@@ -529,7 +685,8 @@ mod tests {
         let refused = "Obsidian notes are read-only";
         assert_eq!(notes.save("x").await.unwrap_err().to_string(), refused);
         let forget = notes.forget(&"brain/a.md".into()).await;
-        assert_eq!(forget.unwrap_err().to_string(), refused);
+        let never = "Sohi never deletes an Obsidian note";
+        assert_eq!(forget.unwrap_err().to_string(), never);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
 }
