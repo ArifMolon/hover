@@ -1,4 +1,12 @@
-use crate::{model::Receipt, settings::private_dir, workflow::Workflow};
+use crate::{
+    model::Receipt,
+    settings::private_dir,
+    taught_flow::{
+        validate_activity, validate_taught_flow, Activity, ActivityStatus, RecordingSession,
+        TaughtFlow,
+    },
+    workflow::Workflow,
+};
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -12,7 +20,7 @@ use std::{
     },
 };
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const EMBED_MAGIC: &[u8; 4] = b"F32\0";
 
 struct LogFile {
@@ -170,7 +178,10 @@ impl Store {
                 }
             }
             tx.execute_batch("CREATE TABLE IF NOT EXISTS workflows(name TEXT PRIMARY KEY COLLATE NOCASE,payload TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS workflow_repetitions(signature TEXT PRIMARY KEY, runs INTEGER NOT NULL);")?;
+                CREATE TABLE IF NOT EXISTS workflow_repetitions(signature TEXT PRIMARY KEY, runs INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS recording_sessions(id TEXT PRIMARY KEY,state TEXT NOT NULL,updated_at TEXT NOT NULL,payload TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS activities(id TEXT PRIMARY KEY,app TEXT NOT NULL,status TEXT NOT NULL,payload TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS taught_flows(id TEXT PRIMARY KEY,name TEXT NOT NULL COLLATE NOCASE,updated_at TEXT NOT NULL,payload TEXT NOT NULL);")?;
             tx.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))?;
             tx.commit()?;
         }
@@ -377,6 +388,147 @@ impl Store {
         query
             .query_row([signature], |r| r.get(0))
             .map_err(Into::into)
+    }
+
+    pub fn save_recording_session(&self, session: &RecordingSession) -> Result<()> {
+        ensure!(
+            !session.id.trim().is_empty(),
+            "Recording session id is required"
+        );
+        let state = serde_json::to_string(&session.state)?;
+        let state = state.trim_matches('"');
+        let payload = serde_json::to_string(session)?;
+        self.conn
+            .lock()
+            .unwrap()
+            .prepare_cached(
+                "INSERT INTO recording_sessions(id,state,updated_at,payload) VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(id) DO UPDATE SET state=excluded.state,updated_at=excluded.updated_at,payload=excluded.payload",
+            )?
+            .execute(params![session.id, state, session.updated_at, payload])?;
+        Ok(())
+    }
+
+    pub fn recording_session(&self, id: &str) -> Result<Option<RecordingSession>> {
+        let c = self.conn.lock().unwrap();
+        let mut q = c.prepare_cached("SELECT payload FROM recording_sessions WHERE id=?")?;
+        let raw: Option<String> = q.query_row([id], |r| r.get(0)).optional()?;
+        raw.map(|p| serde_json::from_str(&p))
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    pub fn list_recording_sessions(&self) -> Result<Vec<RecordingSession>> {
+        let c = self.conn.lock().unwrap();
+        let mut q = c.prepare_cached(
+            "SELECT payload FROM recording_sessions ORDER BY updated_at DESC, id DESC LIMIT 50",
+        )?;
+        let mut out = Vec::new();
+        for row in q.query_map([], |r| r.get::<_, String>(0))? {
+            out.push(serde_json::from_str(&row?)?);
+        }
+        Ok(out)
+    }
+
+    pub fn save_activity(&self, activity: &Activity) -> Result<()> {
+        validate_activity(activity)?;
+        let status = match activity.status {
+            ActivityStatus::Active => "active",
+            ActivityStatus::Stale => "stale",
+        };
+        let payload = serde_json::to_string(activity)?;
+        self.conn
+            .lock()
+            .unwrap()
+            .prepare_cached(
+                "INSERT INTO activities(id,app,status,payload) VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(id) DO UPDATE SET app=excluded.app,status=excluded.status,payload=excluded.payload",
+            )?
+            .execute(params![activity.id, activity.app, status, payload])?;
+        Ok(())
+    }
+
+    pub fn activity(&self, id: &str) -> Result<Option<Activity>> {
+        let c = self.conn.lock().unwrap();
+        let mut q = c.prepare_cached("SELECT payload FROM activities WHERE id=?")?;
+        let raw: Option<String> = q.query_row([id], |r| r.get(0)).optional()?;
+        raw.map(|p| serde_json::from_str(&p))
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    pub fn list_activities(&self) -> Result<Vec<Activity>> {
+        let c = self.conn.lock().unwrap();
+        let mut q = c.prepare_cached("SELECT payload FROM activities ORDER BY app, id")?;
+        let mut out = Vec::new();
+        for row in q.query_map([], |r| r.get::<_, String>(0))? {
+            out.push(serde_json::from_str(&row?)?);
+        }
+        Ok(out)
+    }
+
+    pub fn mark_activity_stale(&self, id: &str, reason: &str) -> Result<bool> {
+        let Some(mut activity) = self.activity(id)? else {
+            return Ok(false);
+        };
+        activity.status = ActivityStatus::Stale;
+        activity.stale_reason = Some(reason.trim().to_owned());
+        self.save_activity(&activity)?;
+        Ok(true)
+    }
+
+    pub fn delete_activity(&self, id: &str) -> Result<bool> {
+        let changed = self
+            .conn
+            .lock()
+            .unwrap()
+            .prepare_cached("DELETE FROM activities WHERE id=?")?
+            .execute([id])?;
+        Ok(changed > 0)
+    }
+
+    pub fn save_taught_flow(&self, flow: &TaughtFlow) -> Result<()> {
+        validate_taught_flow(flow)?;
+        let payload = serde_json::to_string(flow)?;
+        self.conn
+            .lock()
+            .unwrap()
+            .prepare_cached(
+                "INSERT INTO taught_flows(id,name,updated_at,payload) VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(id) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at,payload=excluded.payload",
+            )?
+            .execute(params![flow.id, flow.name, flow.updated_at, payload])?;
+        Ok(())
+    }
+
+    pub fn taught_flow(&self, id: &str) -> Result<Option<TaughtFlow>> {
+        let c = self.conn.lock().unwrap();
+        let mut q = c.prepare_cached("SELECT payload FROM taught_flows WHERE id=?")?;
+        let raw: Option<String> = q.query_row([id], |r| r.get(0)).optional()?;
+        raw.map(|p| serde_json::from_str(&p))
+            .transpose()
+            .map_err(Into::into)
+    }
+
+    pub fn list_taught_flows(&self) -> Result<Vec<TaughtFlow>> {
+        let c = self.conn.lock().unwrap();
+        let mut q =
+            c.prepare_cached("SELECT payload FROM taught_flows ORDER BY updated_at DESC, name")?;
+        let mut out = Vec::new();
+        for row in q.query_map([], |r| r.get::<_, String>(0))? {
+            out.push(serde_json::from_str(&row?)?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_taught_flow(&self, id: &str) -> Result<bool> {
+        let changed = self
+            .conn
+            .lock()
+            .unwrap()
+            .prepare_cached("DELETE FROM taught_flows WHERE id=?")?
+            .execute([id])?;
+        Ok(changed > 0)
     }
 
     pub fn save_turn(&self, turn: &Value) -> Result<()> {
@@ -596,5 +748,115 @@ mod chat_tests {
         assert_eq!(store.today().unwrap(), (0, 0, 0.0));
         store.cost("decision-2", 1200, 300, 0.015).unwrap();
         assert_eq!(store.today().unwrap(), (1200, 300, 0.015));
+    }
+
+    #[test]
+    fn upgrades_v3_db_preserving_workflows_and_persists_taught_flows() {
+        use crate::taught_flow::{
+            Activity, ActivityInvocation, ActivityKind, ActivityStatus, FieldSpec, FieldType,
+            InputSource, RecordedStep, RecordingSession, StepAction, StepTarget, TaughtFlow,
+        };
+        use crate::workflow::WorkflowStep;
+
+        let dir = tempfile::tempdir().unwrap();
+        let wf = Workflow {
+            name: "Legacy workflow".into(),
+            request: "Open inbox".into(),
+            steps: vec![WorkflowStep::new("focus_app", "Mail", "Mail focused")],
+            follow_up: vec![],
+        };
+        {
+            let db = Connection::open(dir.path().join("workspace.sqlite")).unwrap();
+            db.execute_batch(
+                "CREATE TABLE workflows(name TEXT PRIMARY KEY COLLATE NOCASE,payload TEXT NOT NULL);
+                 CREATE TABLE workflow_repetitions(signature TEXT PRIMARY KEY, runs INTEGER NOT NULL);
+                 PRAGMA user_version=3;",
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO workflows(name,payload) VALUES(?1,?2)",
+                params![wf.name, serde_json::to_string(&wf).unwrap()],
+            )
+            .unwrap();
+        }
+
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.workflows().unwrap().len(), 1);
+        assert_eq!(store.workflows().unwrap()[0].name, "Legacy workflow");
+
+        let mut session = RecordingSession::new("sess-1", "2026-12-20T03:00:00Z", false);
+        session.start(0, "2026-12-20T03:00:00Z").unwrap();
+        session.stop(1000, "2026-12-20T03:00:01Z").unwrap();
+        store.save_recording_session(&session).unwrap();
+        assert_eq!(
+            store
+                .recording_session("sess-1")
+                .unwrap()
+                .unwrap()
+                .elapsed_ms,
+            1000
+        );
+
+        let activity = Activity {
+            id: "act-mail-open".into(),
+            name: "Open Gmail filter".into(),
+            app: "Chrome".into(),
+            purpose: "Show VIP emails".into(),
+            kind: ActivityKind::Mechanical,
+            status: ActivityStatus::Active,
+            inputs: vec![FieldSpec {
+                name: "sender".into(),
+                kind: FieldType::String,
+                required: true,
+                description: "VIP sender".into(),
+            }],
+            outputs: vec![],
+            steps: vec![RecordedStep {
+                target: StepTarget {
+                    role: "AXButton".into(),
+                    title: "Search".into(),
+                    ..Default::default()
+                },
+                action: StepAction::Click,
+                irreversible: false,
+                note: String::new(),
+            }],
+            tool_binding: None,
+            example_note: String::new(),
+            stale_reason: None,
+            version: 1,
+        };
+        store.save_activity(&activity).unwrap();
+        assert!(store
+            .mark_activity_stale("act-mail-open", "Button renamed")
+            .unwrap());
+        let loaded = store.activity("act-mail-open").unwrap().unwrap();
+        assert_eq!(loaded.status, ActivityStatus::Stale);
+        assert_eq!(loaded.stale_reason.as_deref(), Some("Button renamed"));
+
+        let flow = TaughtFlow {
+            id: "flow-morning".into(),
+            name: "Morning triage".into(),
+            description: "Check VIP mail".into(),
+            inputs: activity.inputs.clone(),
+            steps: vec![ActivityInvocation {
+                activity_id: activity.id.clone(),
+                args: std::collections::BTreeMap::from([(
+                    "sender".into(),
+                    InputSource::FlowInput {
+                        name: "sender".into(),
+                    },
+                )]),
+            }],
+            source_session_id: Some("sess-1".into()),
+            version: 1,
+            updated_at: "2026-12-20T03:00:05Z".into(),
+        };
+        store.save_taught_flow(&flow).unwrap();
+        assert_eq!(store.list_taught_flows().unwrap().len(), 1);
+        assert!(store.delete_taught_flow("flow-morning").unwrap());
+        assert!(store.list_taught_flows().unwrap().is_empty());
+        assert!(store.delete_activity("act-mail-open").unwrap());
+        assert!(store.list_activities().unwrap().is_empty());
     }
 }
