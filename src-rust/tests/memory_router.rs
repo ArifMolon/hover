@@ -900,3 +900,21 @@ async fn every_failing_owner_falls_back_to_the_local_store_itself() {
         ]
     );
 }
+
+/// History shows the save's sentence, so a typing user learns that Honcho
+/// was not reached; a reply with no sentence still says "Memory saved".
+#[tokio::test]
+async fn a_typed_save_shows_its_sentence_in_history() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    pad(&mut rt, "honcho", Access::ReadWrite, true);
+    rt.run(
+        "h1".into(),
+        "Remember that I like tables over bullet lists.".into(),
+        Origin::Local,
+    )
+    .await
+    .unwrap();
+    let turns = rt.store.conversation().unwrap();
+    let text = turns.last().unwrap()["text"].as_str().unwrap().to_owned();
+    assert_eq!(text, "Honcho was unreachable, so I kept it on this device.");
+}

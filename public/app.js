@@ -942,7 +942,7 @@ function answer(payload) {
     payload.answer ||
     payload.matches?.map((m) => m.body).join('\n') ||
     (payload.saved
-      ? 'Memory saved'
+      ? payload.message || 'Memory saved'
       : payload.proposed
         ? payload.message || 'Preview · ' + payload.proposed
         : payload.matches

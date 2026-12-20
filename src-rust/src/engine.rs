@@ -2283,7 +2283,9 @@ impl Runtime {
                         v["route"] = json!(seen.route);
                     }
                     if v["saved"].as_bool() == Some(true) {
-                        "Memory saved".into()
+                        // A save's sentence says where it went, or that it
+                        // was kept on the device instead.
+                        v["message"].as_str().unwrap_or("Memory saved").to_owned()
                     } else if let Some(items) = v["matches"].as_array() {
                         format!("{} memory matches", items.len())
                     } else if let Some(reply) = v["answer"].as_str().or(v["message"].as_str()) {
