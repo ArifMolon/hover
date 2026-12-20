@@ -13,6 +13,10 @@ pub const FILE: &str = "memory-sources.json";
 /// will ship its own `memory-sources.json` instead.
 const DEFAULT_FOLDERS: &[&str] = &["~/Projects", "~/Documents/R&D"];
 
+/// Arif's own Honcho, read when the file does not name one. A tenant pack
+/// ships its own `memory-sources.json`.
+const DEFAULT_HONCHO: [&str; 3] = ["http://localhost:8000", "hermes", "arif"];
+
 /// Folders the scanner never opens, besides hidden ones.
 const SKIPPED: &[&str] = &["node_modules", "target", "dist", "build"];
 
@@ -27,6 +31,26 @@ pub struct Config {
     pub include: Vec<PathBuf>,
     /// Never scanned or read, including anything below.
     pub exclude: Vec<PathBuf>,
+    /// The Honcho memory read as the `honcho` source; `None` is off.
+    pub honcho: Option<Honcho>,
+}
+
+/// Where Sohi reads the user's Honcho memory: the peer's conclusions in one
+/// workspace of the server at `url`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Honcho {
+    pub url: String,
+    pub workspace: String,
+    pub peer: String,
+}
+
+impl Honcho {
+    fn usable(&self) -> bool {
+        let web = reqwest::Url::parse(&self.url)
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host());
+        web && !self.workspace.trim().is_empty() && !self.peer.trim().is_empty()
+    }
 }
 
 #[derive(Deserialize)]
@@ -38,6 +62,15 @@ struct File {
     include: Vec<String>,
     #[serde(default)]
     exclude: Vec<String>,
+    /// Missing is `None`; `null` is `Some(None)`, which turns Honcho off.
+    #[serde(default, deserialize_with = "present")]
+    honcho: Option<Option<Honcho>>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 impl Config {
@@ -54,12 +87,18 @@ impl Config {
                 },
                 include: vec![],
                 exclude: vec![],
+                honcho: None,
             },
             Err(e) => {
                 eprintln!("{FILE}: {e}; no outside folders are read");
                 return Self::default();
             }
-            Ok(text) => match serde_json::from_str::<File>(&text) {
+            // Only an object: serde would also take a list as the struct.
+            Ok(text) => match serde_json::from_str::<serde_json::Value>(&text).and_then(|v| match v
+            {
+                serde_json::Value::Object(_) => serde_json::from_value::<File>(v),
+                _ => Err(serde::de::Error::custom("expected an object")),
+            }) {
                 Ok(file) => file,
                 Err(e) => {
                     eprintln!("{FILE}: {e}; no outside folders are read");
@@ -67,6 +106,19 @@ impl Config {
                 }
             },
         };
+        let honcho = match file.honcho {
+            Some(honcho) => honcho,
+            None if defaults => Some(Honcho {
+                url: DEFAULT_HONCHO[0].into(),
+                workspace: DEFAULT_HONCHO[1].into(),
+                peer: DEFAULT_HONCHO[2].into(),
+            }),
+            None => None,
+        };
+        if honcho.as_ref().is_some_and(|h| !h.usable()) {
+            eprintln!("{FILE}: honcho needs an http(s) url, a workspace and a peer; no outside folders are read");
+            return Self::default();
+        }
         let paths = |list: Vec<String>| -> Vec<PathBuf> {
             list.iter().filter_map(|p| expand(p, home)).collect()
         };
@@ -74,6 +126,7 @@ impl Config {
             folders: paths(file.folders),
             include: paths(file.include),
             exclude: paths(file.exclude),
+            honcho,
         }
     }
 
@@ -343,6 +396,46 @@ mod tests {
     }
 
     #[test]
+    fn honcho_is_arifs_by_default_off_with_null_and_set_by_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Path::new("/home/me");
+        let arif = Some(Honcho {
+            url: "http://localhost:8000".into(),
+            workspace: "hermes".into(),
+            peer: "arif".into(),
+        });
+        // No file and no key: Arif's own Honcho, unless defaults are off.
+        assert_eq!(Config::load(dir.path(), home, true).honcho, arif);
+        assert_eq!(Config::load(dir.path(), home, false).honcho, None);
+        assert_eq!(config(dir.path(), r#"{"folders":[]}"#).honcho, arif);
+        assert_eq!(config(dir.path(), r#"{"honcho":null}"#).honcho, None);
+        let custom = config(
+            dir.path(),
+            r#"{"honcho":{"url":"https://memory.example","workspace":"clinic","peer":"ayse"}}"#,
+        );
+        assert_eq!(
+            custom.honcho,
+            Some(Honcho {
+                url: "https://memory.example".into(),
+                workspace: "clinic".into(),
+                peer: "ayse".into(),
+            })
+        );
+        assert_eq!(custom.folders, Vec::<PathBuf>::new());
+        // A bad Honcho value breaks the file like any other bad value.
+        for text in [
+            r#"{"honcho":{"url":"ftp://x","workspace":"w","peer":"p"}}"#,
+            r#"{"honcho":{"url":"not a url","workspace":"w","peer":"p"}}"#,
+            r#"{"honcho":{"url":"http://x","workspace":"","peer":"p"}}"#,
+            r#"{"honcho":{"url":"http://x","workspace":"w"}}"#,
+            r#"{"honcho":{"url":"http://x","workspace":"w","peer":"p","key":"k"}}"#,
+            r#"{"folders":["~/Projects"],"honcho":"on"}"#,
+        ] {
+            assert_eq!(config(dir.path(), text), Config::default(), "{text}");
+        }
+    }
+
+    #[test]
     fn a_broken_file_binds_nothing_and_stays_as_it_was() {
         let dir = tempfile::tempdir().unwrap();
         for text in ["{not json", r#"{"folder":["~/Projects"]}"#, "[]"] {
@@ -472,6 +565,7 @@ mod tests {
                     root.join("missing"),
                 ],
                 exclude: vec![root.join("three")],
+                honcho: None,
             },
             Limits::default(),
         );

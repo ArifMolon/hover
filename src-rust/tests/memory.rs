@@ -503,3 +503,132 @@ async fn a_folder_named_like_a_secret_word_is_still_recalled() {
     let reply = recall_files(root.path(), "notes").await;
     assert_eq!(bodies(&reply).len(), 1, "{reply}");
 }
+
+/// A local stand-in for a Honcho server: answers every request with `reply`
+/// and counts the requests. Nothing here calls a real Honcho.
+async fn fake_honcho(reply: &'static str) -> (String, Arc<Mutex<usize>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let count: Arc<Mutex<usize>> = Arc::default();
+    let seen = count.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            *seen.lock().unwrap() += 1;
+            tokio::spawn(async move {
+                let mut buffer = Vec::new();
+                let mut chunk = [0; 4096];
+                // Headers, then as many body bytes as content-length says.
+                while !whole(&buffer) {
+                    match socket.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                let _ = socket.write_all(answer.as_bytes()).await;
+            });
+        }
+    });
+    (url, count)
+}
+
+fn whole(request: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(request);
+    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+        return false;
+    };
+    let length = head
+        .lines()
+        .find_map(|line| {
+            let line = line.to_ascii_lowercase();
+            line.strip_prefix("content-length:")?.trim().parse().ok()
+        })
+        .unwrap_or(0);
+    body.len() >= length
+}
+
+fn honcho(url: &str) -> Arc<reflexdesk::memory::honcho::Honcho> {
+    Arc::new(reflexdesk::memory::honcho::Honcho::new(
+        reflexdesk::memory::bound::Honcho {
+            url: url.into(),
+            workspace: "hermes".into(),
+            peer: "arif".into(),
+        },
+    ))
+}
+
+const CONCLUSIONS: &str = r#"[
+    {"id":"c_1-A","content":"Arif drinks tea","observer_id":"arif","observed_id":"arif","created_at":"2026-12-01T10:00:00Z"},
+    {"id":"c_2","content":"Arif reviews in Turkish","observer_id":"arif","observed_id":"arif","created_at":"2026-12-02T10:00:00Z"}
+]"#;
+
+#[tokio::test]
+async fn honcho_hits_carry_its_name_and_source_honcho_asks_only_honcho() {
+    let (mut rt, _dir) = runtime();
+    rt.memory(true, "local tea is green").await.unwrap();
+    let (url, requests) = fake_honcho(CONCLUSIONS).await;
+    rt.sources.add(honcho(&url)).unwrap();
+
+    let reply = rt.recall_memory("tea", Some("honcho")).await.unwrap();
+    assert_eq!(
+        bodies(&reply),
+        ["Arif drinks tea", "Arif reviews in Turkish"]
+    );
+    assert_eq!(reply["matches"][0]["id"], "honcho:c_1-A");
+    assert_eq!(reply["matches"][0]["read_only"], true);
+    assert_eq!(*requests.lock().unwrap(), 1);
+
+    let reply = rt.recall_memory("tea", Some("local")).await.unwrap();
+    assert_eq!(bodies(&reply), ["local tea is green"]);
+    assert_eq!(*requests.lock().unwrap(), 1);
+
+    let reply = rt.recall_memory("tea", None).await.unwrap();
+    assert_eq!(
+        bodies(&reply),
+        [
+            "local tea is green",
+            "Arif drinks tea",
+            "Arif reviews in Turkish"
+        ]
+    );
+    let error = rt.forget_memory(&json!("honcho:c_1-A")).await.unwrap_err();
+    assert_eq!(error.to_string(), "This memory source is read-only");
+}
+
+#[tokio::test]
+async fn a_honcho_that_is_down_leaves_the_local_answer() {
+    let (mut rt, _dir) = runtime();
+    rt.memory(true, "local tea is green").await.unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let down = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    rt.sources.add(honcho(&down)).unwrap();
+    let reply = rt.recall_memory("tea", None).await.unwrap();
+    assert_eq!(bodies(&reply), ["local tea is green"]);
+    let reply = rt.recall_memory("tea", Some("honcho")).await.unwrap();
+    assert!(bodies(&reply).is_empty());
+}
+
+#[tokio::test]
+async fn the_recall_tool_can_name_honcho() {
+    let (mut rt, _dir) = runtime();
+    rt.memory(true, "local tea is green").await.unwrap();
+    let (url, requests) = fake_honcho(CONCLUSIONS).await;
+    rt.sources.add(honcho(&url)).unwrap();
+    let reply = reflexdesk::tools::client_tool(
+        &rt,
+        "recall_memory",
+        json!({"query":"tea","source":"honcho"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        bodies(&reply),
+        ["Arif drinks tea", "Arif reviews in Turkish"]
+    );
+    assert_eq!(*requests.lock().unwrap(), 1);
+}

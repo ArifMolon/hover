@@ -7,13 +7,14 @@ use serde_json::Value;
 use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
 pub mod bound;
+pub mod honcho;
 mod local;
 pub mod obsidian;
 pub mod okf;
 pub(crate) use local::Local;
 
 /// Every source the recall tool can name. Only those that are on answer.
-pub const SOURCE_NAMES: &[&str] = &[local::NAME, okf::NAME, obsidian::NAME];
+pub const SOURCE_NAMES: &[&str] = &[local::NAME, okf::NAME, obsidian::NAME, honcho::NAME];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -59,8 +60,8 @@ pub trait MemorySource: Send + Sync {
 /// The sources that are on besides the local store, which is always read.
 ///
 /// `Runtime::new` builds this with `for_dir`: the app's data folder adds
-/// project knowledge and Obsidian notes, any other folder nothing. A customer
-/// package or admin setting will pick the sources there later.
+/// project knowledge, Obsidian notes and Honcho, any other folder nothing. A
+/// customer package or admin setting will pick the sources there later.
 #[derive(Default)]
 pub struct Sources {
     outside: Vec<Arc<dyn MemorySource>>,
@@ -70,8 +71,9 @@ pub struct Sources {
 
 impl Sources {
     /// The app's own data folder reads project knowledge and Obsidian notes
-    /// under the folders bound in its `memory-sources.json`. Any other folder (a test's) binds
-    /// none, and an isolated profile has no default folders.
+    /// under the folders bound in its `memory-sources.json`, and the Honcho it
+    /// names. Any other folder (a test's) binds none, and an isolated profile
+    /// has no default folders and no default Honcho.
     pub(crate) fn for_dir(dir: &Path) -> Self {
         if dir == settings::data_dir() {
             if let Some(home) = dirs::home_dir() {
@@ -84,9 +86,15 @@ impl Sources {
 
     /// The sources that read what a loaded config binds.
     fn with_config(config: bound::Config) -> Self {
+        let honcho = config.honcho.clone();
         let notes = obsidian::Notes::new(config.clone());
+        let mut outside: Vec<Arc<dyn MemorySource>> =
+            vec![Arc::new(okf::Knowledge::new(config)), Arc::new(notes)];
+        if let Some(honcho) = honcho {
+            outside.push(Arc::new(honcho::Honcho::new(honcho)));
+        }
         Self {
-            outside: vec![Arc::new(okf::Knowledge::new(config)), Arc::new(notes)],
+            outside,
             write: None,
         }
     }
@@ -267,5 +275,16 @@ mod tests {
         let sources = super::Sources::with_config(Default::default());
         let names: Vec<_> = sources.outside.iter().map(|s| s.name()).collect();
         assert_eq!(names, ["knowledge", "notes"]);
+        let config = super::bound::Config {
+            honcho: Some(super::bound::Honcho {
+                url: "http://127.0.0.1:9".into(),
+                workspace: "w".into(),
+                peer: "p".into(),
+            }),
+            ..Default::default()
+        };
+        let sources = super::Sources::with_config(config);
+        let names: Vec<_> = sources.outside.iter().map(|s| s.name()).collect();
+        assert_eq!(names, ["knowledge", "notes", "honcho"]);
     }
 }
