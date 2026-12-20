@@ -632,3 +632,56 @@ async fn the_recall_tool_can_name_honcho() {
     );
     assert_eq!(*requests.lock().unwrap(), 1);
 }
+
+/// The contract every outside source keeps: a secret anywhere in a long
+/// matching line never reaches the reply, while a clean match still does.
+/// Every outside name in `SOURCE_NAMES` must be built here, so a new source
+/// cannot skip it.
+#[tokio::test]
+async fn every_outside_source_keeps_a_secret_out_of_the_reply() {
+    let line = format!("walrus {} 4111 1111 1111 1111 end", "x".repeat(280));
+    let root = tempfile::tempdir().unwrap();
+    put(root.path(), "brain/.obsidian/app.json", "{}");
+    put(root.path(), "brain/Card.md", &format!("{line}\n"));
+    put(root.path(), "brain/Clean.md", "walrus clean\n");
+    put(root.path(), "shop/docs/knowledge/index.md", "# Shop\n");
+    let card = format!("---\ntitle: Card\n---\n{line}\n");
+    put(root.path(), "shop/docs/knowledge/card.md", &card);
+    let clean = "---\ntitle: Clean\n---\nwalrus clean\n";
+    put(root.path(), "shop/docs/knowledge/clean.md", clean);
+    let conclusions = json!([
+        {"id":"c_1","content":line,"observer_id":"arif","observed_id":"arif","created_at":"2026-12-01T10:00:00Z"},
+        {"id":"c_2","content":"walrus clean","observer_id":"arif","observed_id":"arif","created_at":"2026-12-02T10:00:00Z"}
+    ]);
+    let (url, _) = fake_honcho(Box::leak(conclusions.to_string().into_boxed_str())).await;
+    let config = Config {
+        folders: vec![root.path().to_owned()],
+        ..Config::default()
+    };
+    let notes = Arc::new(Notes::new(config.clone()));
+    notes.refresh();
+    let knowledge = Arc::new(Knowledge::new(config));
+    knowledge.refresh();
+    let sources: Vec<Arc<dyn MemorySource>> = vec![knowledge, notes, honcho(&url)];
+
+    let built: Vec<&str> = sources.iter().map(|s| s.name()).collect();
+    let outside: Vec<&str> = reflexdesk::memory::SOURCE_NAMES
+        .iter()
+        .copied()
+        .filter(|name| *name != "local")
+        .collect();
+    assert_eq!(built, outside, "build every outside source in this test");
+
+    let (mut rt, _dir) = runtime();
+    for source in sources {
+        rt.sources.add(source).unwrap();
+    }
+    for name in outside {
+        let reply = rt.recall_memory("walrus", Some(name)).await.unwrap();
+        assert!(!reply.to_string().contains("4111"), "{name}: {reply}");
+        assert!(
+            bodies(&reply).iter().any(|b| b.contains("walrus clean")),
+            "{name} found nothing: {reply}"
+        );
+    }
+}
