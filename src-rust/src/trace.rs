@@ -11,7 +11,7 @@ use std::{
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Event {
-    /// `decision`, `executor`, `skip`, `fallback` or `blocked`.
+    /// `decision`, `executor`, `skip`, `fallback`, `blocked` or `memory`.
     pub kind: &'static str,
     /// What the call was for: route, target, verify, suggest, rank, plan...
     pub purpose: String,
@@ -80,6 +80,11 @@ impl Trace {
             "skipped": notes("skip"),
             "fallbacks": notes("fallback"),
             "blocked": notes("blocked"),
+            "memory": events
+                .iter()
+                .filter(|e| e.kind == "memory")
+                .map(|e| e.note.clone())
+                .collect::<Vec<_>>(),
         })
     }
 }
@@ -122,6 +127,11 @@ pub fn skip(purpose: &str, why: &str) {
 
 pub fn fallback(purpose: &str, why: &str) {
     record("fallback", purpose, 0., 0, 0., why)
+}
+
+/// Where a memory request went: "owner · op · local rule <name>".
+pub fn memory(route: &str) {
+    record("memory", "memory", 0., 0, 0., route)
 }
 
 #[cfg(test)]

@@ -20,14 +20,20 @@ Domain language for Sohi. Architecture vocabulary (module, interface, seam, adap
 
 **müşteri paketi**: Bir tenant'a özel, build zamanında uygulamaya giren tanım: marka, tenant kimliği ve admin adresi. _Avoid_: profil, tema.
 
-**hafıza router'ı**: Bir bilginin hangi hafıza kaynağına yazılacağına ve bir soru için hangi kaynaklara bakılacağına karar veren adım. _Avoid_: memory manager.
+**router** (hafıza router'ı): Bir hafıza isteğinin owner'ına ve op'una (read, write, delete, refuse) karar veren saf adım (`memory/route.rs`). Önce yerel kurallar, emin olmadığında bir classifier (ses tool'unun ipucu, Decision 2, ana model) karar verir; en sonda policy çalışır. Kararı **actor** (`memory/act.rs`) runtime'da uygular. _Avoid_: memory manager.
+
+**owner**: Bir hafıza isteğinin ait olduğu hafıza kaynağı: `local`, `knowledge`, `notes` ya da `honcho`. Okuma owner'dan yapılır, yazma owner'a gider; owner yazamıyorsa söz yerel depoya düşer (**local fallback**) ve Sohi bunu söyler. _Avoid_: target, backend.
+
+**policy**: Router'ın son adımı; hiçbir kaynağın yapamayacağı işi (proje bilgisine yazma, bir notu silme, değiştirme ya da vault'ta klasör açma) kim karar verirse versin refuse'a çevirir ve şeyin nereye ait olduğunu söyleyecek cümleyi üretir. Actor bu reddi uygular: hiçbir yere yazmaz ve bu cümleyi söyler. _Avoid_: guard (o başka modül).
+
+**forget card**: "Unut" isteğinde yerel depo ile Honcho'daki her eşleşmeyi kaynağıyla gösteren onay kartı; onaylanmadan hiçbir şey silinmez. _Avoid_: delete dialog.
 
 **bağlı klasör**: Hover'ın altında OKF bundle'ı ve Obsidian vault'u aradığı klasör (ör. `~/Projects`); liste veri klasöründeki `memory-sources.json`'dadır. _Avoid_: mount.
 
 **proje bilgisi**: Bağlı klasörlerde bulunan OKF bundle'larından okunan, salt okunur hafıza kaynağı (`knowledge`): projelerin kararları, kuralları ve durumu. _Avoid_: docs search.
 
-**Obsidian notları**: Bağlı klasörlerde bulunan Obsidian vault'larından diskten okunan, salt okunur hafıza kaynağı (`notes`): kullanıcının kişisel notları, araştırmaları ve taslakları. _Avoid_: ikinci beyin, wiki.
-**Honcho**: Kullanıcının diğer asistanlarının (ör. Claude Code oturumları) onun hakkında öğrendiklerini tutan sunucu; Sohi onu salt okunur bir hafıza kaynağı (`honcho`) olarak okur: tercihler, alışkanlıklar, kişiler, süren işler. Peer card'ından çıkan kısa **profil özeti** ses talimatlarının sonuna veri olarak eklenir. _Avoid_: user memory.
+**Obsidian notları**: Bağlı klasörlerde bulunan Obsidian vault'larından diskten okunan hafıza kaynağı (`notes`): kullanıcının kişisel notları, araştırmaları ve taslakları. Sohi yalnızca varsayılan vault'un (`my-brain`) `Sohi` klasörüne yeni not ekler (`Append`); var olan bir notu hiç değiştirmez, silmez. _Avoid_: ikinci beyin, wiki.
+**Honcho**: Kullanıcının diğer asistanlarının (ör. Claude Code oturumları) onun hakkında öğrendiklerini tutan sunucu; Sohi onu okuyup yazdığı bir hafıza kaynağı (`honcho`) olarak kullanır: tercihler, alışkanlıklar, kişiler, süren işler; söylenen bir tercih oraya conclusion olarak kaydedilir. Peer card'ından çıkan kısa **profil özeti** ses talimatlarının sonuna veri olarak eklenir. _Avoid_: user memory.
 
 **Sohi**: Ürünün adı; Semroi şirketinin AI agent'ı. Hover, kodun geldiği upstream projenin adı olarak kalır. _Avoid_: Hover (ürün için).
 
@@ -40,3 +46,9 @@ Domain language for Sohi. Architecture vocabulary (module, interface, seam, adap
 **aktivite**: Öğretilen akışın tek bir uygulama içinde kalan, adı ve amacı olan parçası (ör. "Gmail: X kişisinden gelen mailleri oku"). _Avoid_: adım (tek tıklama için ayrı), task.
 
 **kayıt oturumu**: Record tuşuyla başlayan, duraklatılıp sürdürülebilen ve bitince bir öğretilen akışa dönüşen gösterim. _Avoid_: screen recording (video kastedilmiyorsa).
+
+**mekanik aktivite**: Model çağırmadan, kaydedilen kontrolleri accessibility rolü ve başlığıyla bulup tekrar oynatılan aktivite. _Avoid_: makro.
+
+**karar aktivitesi**: İçeriğe bakıp seçim yapan, tek ve dar bir model çağrısıyla tanımlı çıktılarını üreten aktivite. _Avoid_: AI adımı.
+
+**stale**: Kontrolü artık bulunamadığı için yeniden öğretilmesi gereken aktivitenin durumu; akış o aktivitede durur. _Avoid_: bozuk.

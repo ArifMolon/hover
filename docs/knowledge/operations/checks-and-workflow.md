@@ -32,6 +32,8 @@ Run `scripts/check.sh [log]` before declaring a change done.[^agents-md][^check-
 
 When README or docs claims change, also run `npm run check:claims`.[^agents-md]
 
+Only Rust has a formatter check (`cargo fmt --check`). `public/` and `scripts/` JavaScript is not prettier-formatted and nothing checks its style: match the surrounding file by hand and never run prettier on it (it rewrites whole files, and upstream fixes are cherry-picked by hand). `npm test` runs `scripts/*.test.mjs`; tests for pure helpers in `public/*.js` live there and import the helper (`memory.test.mjs`, `taught-flows.test.mjs`). A relative log path given to `scripts/check.sh` resolves against the caller's directory.[^check-sh]
+
 # Branch, Commits, and Notes
 
 - Integration branch is `main`; task branches start from `main` and merge back. Never push unless asked.[^agents-md]

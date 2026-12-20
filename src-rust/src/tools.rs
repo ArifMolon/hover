@@ -318,7 +318,7 @@ pub const CATALOGUE: &[Tool] = &[
         irreversible: false,
         voice: Some(Voice {
             reach: Reach::Voice,
-            description: "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source when the question clearly belongs to one; leave it out to search every source.",
+            description: "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source as a hint when the question clearly belongs to one; words that name another source are routed there. Leave it out to search every source.",
             params: &[
                 need("query", Kind::Request),
                 may("source", Kind::Choice(crate::memory::SOURCE_NAMES)),
@@ -341,8 +341,11 @@ pub const CATALOGUE: &[Tool] = &[
         irreversible: false,
         voice: Some(Voice {
             reach: Reach::Voice,
-            description: "Save a short non-sensitive fact when explicitly asked.",
-            params: &[need("fact", Kind::Request)],
+            description: "Save a short non-sensitive fact when explicitly asked. Put the words to keep in fact, not \"this\" or \"that\". Set kind as a hint: preference for how the user likes things done, note for something the user wants written down as a note, fact for anything else; words that name a place are routed there.",
+            params: &[
+                need("fact", Kind::Request),
+                may("kind", Kind::Choice(&["preference", "note", "fact"])),
+            ],
             run: save,
             summary: Summary::Spoken,
             listed: Some(Listing { rank: 3, clause: "to save a fact" }),
@@ -351,6 +354,24 @@ pub const CATALOGUE: &[Tool] = &[
                 listed: Some(Listing { rank: 2, clause: "to save facts" }),
                 ..Realtime::NONE
             },
+        }),
+        mcp: None,
+    },
+    Tool {
+        name: "forget_memory",
+        display: shows("Forget Memory", "trash"),
+        irreversible: true,
+        // Native only: a Voice tool is also a Fish client tool, which every
+        // Fish library would have to gain first. Other transports forget
+        // through save_memory, which hands "Forget X" to the same card.
+        voice: Some(Voice {
+            reach: Reach::Native,
+            description: "Forget a saved fact when explicitly asked. Put what the fact is about in about. Every match on this device and in Honcho is shown on a confirmation card and deleted only after the user approves.",
+            params: &[need("about", Kind::Request)],
+            run: forget,
+            summary: Summary::Spoken,
+            listed: None,
+            realtime: Realtime::NONE,
         }),
         mcp: None,
     },
@@ -365,6 +386,21 @@ pub const CATALOGUE: &[Tool] = &[
             run: pause,
             summary: Summary::Spoken,
             listed: None,
+            realtime: Realtime::NONE,
+        }),
+        mcp: None,
+    },
+    Tool {
+        name: "run_taught_flow",
+        display: shows("Run taught flow", "play"),
+        irreversible: false,
+        voice: Some(Voice {
+            reach: Reach::Native,
+            description: "Run a flow the user taught by recording it. flow is the saved flow's exact name; inputs is a JSON object with the values the flow asks for. Steps that cannot be undone ask the user first.",
+            params: &[need("flow", Kind::Text), may("inputs", Kind::Text)],
+            run: taught,
+            summary: Summary::Raw,
+            listed: Some(Listing { rank: 5, clause: "to run a taught flow" }),
             realtime: Realtime::NONE,
         }),
         mcp: None,
@@ -927,6 +963,13 @@ async fn run_voice(
         },
     )
     .await?;
+    let mut result = result;
+    // Which memory source answered goes to the trace, never into speech.
+    if result["route"]["owner"].is_string() {
+        if let Some(route) = result.as_object_mut().and_then(|r| r.remove("route")) {
+            rt.event("memory_route", route);
+        }
+    }
     // A speech model needs a short answer and the outcome. Keep the full
     // listing URLs, source markdown and data tables in the two local views.
     Ok(spoken_result(
@@ -980,11 +1023,62 @@ fn pause<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
         Ok(json!({"stopped":true}))
     })
 }
+/// The words are routed to their owner; the model's `kind` is a hint a rule
+/// overrides. A write that cannot reach its owner stays on the device.
 fn save<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
-    Box::pin(rt.memory(true, r.input))
+    use crate::memory::route::{By, Context, Owner};
+    Box::pin(async move {
+        let hint = match r.args["kind"].as_str() {
+            Some("preference") => Some(Owner::Honcho),
+            Some("note") => Some(Owner::Notes),
+            Some("fact") => Some(Owner::Local),
+            _ => None,
+        };
+        let ctx = Context {
+            hint,
+            ..Default::default()
+        };
+        rt.save_or_forget(r.input, ctx, By::Model("voice tool"), &Confirm(rt))
+            .await
+    })
 }
+/// Every match from this device and Honcho goes on the confirmation card;
+/// nothing is deleted before the user approves.
+fn forget<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
+    use crate::memory::route::By;
+    Box::pin(async move {
+        rt.forget_said(r.input, By::Model("voice tool"), &Confirm(rt))
+            .await
+    })
+}
+fn taught<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
+    Box::pin(async move {
+        let flow = r.args["flow"].as_str().unwrap_or_default();
+        crate::taught_flow_live::run_named(rt, flow, r.args["inputs"].as_str()).await
+    })
+}
+/// The words are routed; the model's `source` is a hint a rule overrides.
 fn recall<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
-    Box::pin(async move { rt.recall_memory(r.input, r.args["source"].as_str()).await })
+    use crate::memory::{
+        classify::Chain,
+        route::{Context, Op, Owner},
+    };
+    Box::pin(async move {
+        let ctx = Context {
+            hint: r.args["source"].as_str().and_then(Owner::parse),
+            ..Default::default()
+        };
+        // What the rules leave unsure: the source hint, Decision 2, the main model.
+        let (k, p) = (rt.secrets(), rt.preferences());
+        let session = crate::engine::Session {
+            http: &rt.http,
+            k: &k,
+            p: &p,
+            store: &rt.store,
+        };
+        let chain = Chain::voice(&session, Op::Read);
+        rt.handle_memory(r.input, ctx, &chain).await
+    })
 }
 fn inspect<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
     Box::pin(rt.inspect_in_chat(r.input, r.chat))
@@ -1344,7 +1438,9 @@ mod tests {
                 ("inspect_screen", Reach::Voice, Summary::Spoken),
                 ("recall_memory", Reach::Voice, Summary::Spoken),
                 ("save_memory", Reach::Voice, Summary::Spoken),
+                ("forget_memory", Reach::Native, Summary::Spoken),
                 ("pause_or_stop_agent", Reach::Voice, Summary::Spoken),
+                ("run_taught_flow", Reach::Native, Summary::Raw),
                 ("generate_image", Reach::Native, Summary::Raw),
                 ("control_app_ui", Reach::Native, Summary::Raw),
                 ("control_studio", Reach::Native, Summary::Raw),
@@ -1371,7 +1467,7 @@ mod tests {
             .collect();
         assert_eq!(
             irreversible,
-            ["run_desktop_task", "whatsapp_follow_up_list"]
+            ["run_desktop_task", "forget_memory", "whatsapp_follow_up_list"]
         );
         let fish_names: Vec<_> = fish(CATALOGUE).iter().map(|t| t["name"].clone()).collect();
         let tuple_names: Vec<_> = TOOLS.iter().map(|t| json!(t.0)).collect();
@@ -1632,6 +1728,79 @@ mod tests {
             }
             assert_eq!(rt.lock.state(), "idle");
         }
+    }
+
+    /// The native forget tool asks on the card before it deletes, a forget
+    /// that names nothing opens no card, and a session that is not native
+    /// cannot reach it.
+    #[tokio::test]
+    async fn forget_memory_is_native_and_deletes_only_after_the_card() {
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(
+            dir.path().into(),
+            Arc::new(crate::platform::Native),
+            Default::default(),
+            Default::default(),
+            Arc::new(crate::engine::Network),
+            Arc::new(|_, _| {}),
+        )
+        .unwrap();
+        rt.store
+            .save("The old API key lives in 1Password", &[])
+            .unwrap();
+        rt.store.save("Lunch is at noon", &[]).unwrap();
+        let (none, chat) = (Sources::new(vec![]), Mutex::default());
+        let about = |words: &str| json!({ "about": words });
+        assert!(voice_tool_from(
+            &rt,
+            "forget_memory",
+            about("the old API key"),
+            &chat,
+            false,
+            &none
+        )
+        .await
+        .is_err());
+        let user = async {
+            let card = loop {
+                if let Some(card) = rt.card() {
+                    break card;
+                }
+                tokio::task::yield_now().await;
+            };
+            assert_eq!(
+                card.details,
+                "This device: The old API key lives in 1Password"
+            );
+            rt.respond(&card.nonce, true).unwrap();
+        };
+        let (out, ()) = tokio::join!(
+            voice_tool_from(
+                &rt,
+                "forget_memory",
+                about("the old API key"),
+                &chat,
+                true,
+                &none
+            ),
+            user
+        );
+        assert_eq!(
+            out.unwrap()["message"],
+            "Forgotten. This device: 1 deleted."
+        );
+        let left = rt.store.recall("", &[]).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0]["body"], "Lunch is at noon");
+        // R06 review L2: "forget it" in another request finds nothing.
+        let said = about("Forget it, just close the window.");
+        let out = voice_tool_from(&rt, "forget_memory", said, &chat, true, &none)
+            .await
+            .unwrap();
+        assert!(rt.card().is_none());
+        assert!(out["message"].as_str().unwrap().contains("found nothing"));
+        assert_eq!(rt.store.recall("", &[]).unwrap().len(), 1);
     }
 
     #[tokio::test]

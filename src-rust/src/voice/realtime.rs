@@ -1030,8 +1030,9 @@ mod tests {
         assert_eq!(session["fish"]["thinking"], true);
         assert_eq!(session["fish"]["no_backchannel"], false);
         let tools = session["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 11);
         assert!(tools.iter().any(|t| t["name"] == "look_up_saved_fact"));
+        assert!(tools.iter().any(|t| t["name"] == "forget_memory"));
         for t in tools {
             assert_eq!(t["type"], "function");
             let schema = &t["parameters"];

@@ -4,14 +4,14 @@
 - Step 3 Program Design: done 2026-12-20 (03-program-design.md)
 - Step 4 Slices: done 2026-12-20 (tickets: .scratch/memory-router/issues/01..08)
 ## Slices
-- [ ] 01 tracer bullet: reads go through the router, eval runs
-- [ ] 02 writes to owner with local fallback (blocked by 01)
-- [ ] 03 Honcho read-write (blocked by 02)
-- [ ] 04 Obsidian new notes in Sohi folder (blocked by 02)
-- [ ] 05 classifier chain (blocked by 01)
-- [ ] 06 rules full coverage, thresholds (blocked by 01)
-- [ ] 07 forget with card (blocked by 03, 06)
-- [ ] 08 row 60, voice receipt, docs (blocked by 03, 06)
+- [x] 01 tracer bullet: reads go through the router, eval runs
+- [x] 02 writes to owner with local fallback (blocked by 01)
+- [x] 03 Honcho read-write (blocked by 02)
+- [x] 04 Obsidian new notes in Sohi folder (blocked by 02)
+- [x] 05 classifier chain (blocked by 01)
+- [x] 06 rules full coverage, thresholds (blocked by 01)
+- [x] 07 forget with card (blocked by 03, 06)
+- [x] 08 row 60, voice receipt, docs (blocked by 03, 06)
 ## Waits on Arif
 ## Assumptions
 - No `documents` (PDF) source: Arif cancelled the PDF work (my-docs/grills/sohi-pdf-reader.md).

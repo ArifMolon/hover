@@ -56,7 +56,9 @@ pub fn preview(request: &str, context: Context) -> Preview {
             );
         }
     }
-    let command = workflow::command(request);
+    let command = workflow::command(request).or_else(|| {
+        crate::memory::route::lists_workflows(request).then_some(workflow::Command::List)
+    });
     let goal = match &command {
         Some(workflow::Command::Save(name)) => {
             return fixed("workflow.save", name.unwrap_or_default())
@@ -100,8 +102,12 @@ pub fn preview(request: &str, context: Context) -> Preview {
     if goal.eq_ignore_ascii_case("status") {
         return fixed("status", "");
     }
-    if let Some((save, text)) = memory_command(goal) {
-        return fixed(if save { "memory.save" } else { "memory.recall" }, text);
+    match memory_call(goal) {
+        Some(MemoryCall::Read(route, _)) => return fixed("memory.recall", route.payload),
+        Some(MemoryCall::Save(text)) => return fixed("memory.save", text),
+        Some(MemoryCall::Forget(route, _)) => return fixed("memory.forget", route.payload),
+        Some(MemoryCall::Refuse(route, _)) => return fixed("memory.refuse", route.payload),
+        None => {}
     }
     if let Some(text) = caption_command(goal) {
         return fixed("debug.label", text);

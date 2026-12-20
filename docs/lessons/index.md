@@ -8,9 +8,12 @@ description: "What broke while building Sohi, why it broke, and what to do inste
 
 One line per lesson, matching its `description`.
 
+- [approval-card-takes-run-lock.md](approval-card-takes-run-lock.md): The taught-flow executor held its Interlock ticket while asking for approval, but the confirmation card takes the same lock, so every live approval would fail as busy; hold the ticket only while sending input.
+- [check-log-path-after-cd.md](check-log-path-after-cd.md): check.sh changed into src-rust halfway, so a relative log path stopped resolving and the run failed though nothing was broken; resolve path arguments before the first cd.
 - [fish-agent-fixed-instructions.md](fish-agent-fixed-instructions.md): Honcho profile summary leaked into the stored Fish agent prompt; keep the stored prompt fixed and override per session.
 - [fresh-worktree-needs-dist.md](fresh-worktree-needs-dist.md): `cargo test` in a new worktree failed with a proc-macro panic: `tauri::generate_context!()` needs `dist/`, which only `npm run build` makes; run `npm ci` and `npm run build` (or `scripts/check.sh`) first.
 - [linked-worktree-duplicate-bundles.md](linked-worktree-duplicate-bundles.md): Bound-folder scanning indexed duplicate OKF bundles inside linked git worktrees; skip `.git/worktrees/` targets while keeping `.git/modules/` submodules.
 - [memory-check-before-cut.md](memory-check-before-cut.md): Memory sources truncated text before the seam checked secrets, letting partial card numbers pass; return whole text and check before cutting at the seam.
 - [no-prettier-config.md](no-prettier-config.md): `npx prettier --write` on one JS file rewrote hundreds of unrelated lines: the repo has no prettier config and its JS is not prettier-clean; edit JS by hand in the house style.
+- [secret-assert-digit-boundary.md](secret-assert-digit-boundary.md): A memory test asserted the reply never contains "4111" and failed once because a nanosecond timestamp in the reply (641112305) held those digits; match the card digits only between non-digits, which still catches a partial leak.
 - [source-ids-skip-card-redaction.md](source-ids-skip-card-redaction.md): Card-number regex masked UUID tool-source ids; mark id fields with `x-id: true` / `id_keys()` while still refusing saved secrets.

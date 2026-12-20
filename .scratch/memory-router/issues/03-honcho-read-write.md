@@ -6,7 +6,7 @@
 
 **Owner:** agent
 
-**Status:** ready-for-agent
+**Status:** done (eae8fe9)
 
 Spec stories: 7, 8. Decision quote (AMB row 6): "Honcho write as a preference for all projects; with \"bu projede\" the router treats it as a project convention (OKF, refuse and say where)."
 
@@ -15,3 +15,4 @@ Spec stories: 7, 8. Decision quote (AMB row 6): "Honcho write as a preference fo
 - [ ] Recall returns `Err` on failure; plain recall through the seam still yields no hits (existing behaviour).
 - [ ] Fake server gains a status code (`serve_status`); tests `save_posts_for_the_peer`, `forget_deletes_by_id`, `failed_write_is_an_error`; the old "writes are refused" test changes accordingly.
 - [ ] Only touches the Honcho source file (and its tests).
+- [ ] (from R02 review L1) A save that times out after 2 s but lands in Honcho must not leave two copies silently: after a timeout, check once (query for the same content) before the local fallback, or say both copies exist; test with a slow fake.

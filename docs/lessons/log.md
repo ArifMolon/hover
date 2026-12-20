@@ -7,3 +7,5 @@
 - Added `no-prettier-config.md` (Myra ticket 01).
 
 - Added `fresh-worktree-needs-dist.md` (Myra ticket 05).
+- Added `approval-card-takes-run-lock.md`: taught-flow executor held the run lock while asking for approval.
+- Added `check-log-path-after-cd.md`: a relative check.sh log path broke after the script's cd into src-rust.

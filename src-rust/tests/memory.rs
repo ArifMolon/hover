@@ -3,7 +3,12 @@ use anyhow::{ensure, Result};
 use async_trait::async_trait;
 use reflexdesk::{
     engine::{Network, Runtime},
-    memory::{bound::Config, obsidian::Notes, okf::Knowledge, Access, Hit, MemorySource},
+    memory::{
+        bound::{Config, NotesTarget},
+        obsidian::Notes,
+        okf::Knowledge,
+        Access, Hit, MemorySource,
+    },
     platform::{DesktopDriver, Native},
     settings::{Keys, Prefs},
 };
@@ -488,7 +493,7 @@ async fn a_card_number_across_a_cut_never_reaches_the_reply() {
             put(root.path(), file, &format!("{title}{line}"));
             let reply = recall_files(root.path(), source).await;
             assert!(
-                !reply.to_string().contains("4111"),
+                !leaks_card(&reply.to_string()),
                 "{source} {in_reply}: {reply}"
             );
         }
@@ -579,7 +584,7 @@ async fn honcho_hits_carry_its_name_and_source_honcho_asks_only_honcho() {
         ["Arif drinks tea", "Arif reviews in Turkish"]
     );
     assert_eq!(reply["matches"][0]["id"], "honcho:c_1-A");
-    assert_eq!(reply["matches"][0]["read_only"], true);
+    assert_eq!(reply["matches"][0]["read_only"], Value::Null);
     assert_eq!(*requests.lock().unwrap(), 1);
 
     let reply = rt.recall_memory("tea", Some("local")).await.unwrap();
@@ -595,8 +600,21 @@ async fn honcho_hits_carry_its_name_and_source_honcho_asks_only_honcho() {
             "Arif reviews in Turkish"
         ]
     );
-    let error = rt.forget_memory(&json!("honcho:c_1-A")).await.unwrap_err();
-    assert_eq!(error.to_string(), "This memory source is read-only");
+
+    // Forget first reads the conclusion back (R03 review L5): only the
+    // configured peer's own conclusion is deleted, in two requests.
+    let (mut rt, _dir) = runtime();
+    let mine =
+        r#"{"id":"c_1-A","content":"Arif drinks tea","observer_id":"arif","observed_id":"arif"}"#;
+    let (url, requests) = fake_honcho(mine).await;
+    rt.sources.add(honcho(&url)).unwrap();
+    rt.forget_memory(&json!("honcho:c_1-A")).await.unwrap();
+    assert_eq!(*requests.lock().unwrap(), 2);
+    let (mut rt, _dir) = runtime();
+    let (url, requests) = fake_honcho(CONCLUSIONS).await;
+    rt.sources.add(honcho(&url)).unwrap();
+    assert!(rt.forget_memory(&json!("honcho:c_1-A")).await.is_err());
+    assert_eq!(*requests.lock().unwrap(), 1);
 }
 
 #[tokio::test]
@@ -678,10 +696,379 @@ async fn every_outside_source_keeps_a_secret_out_of_the_reply() {
     }
     for name in outside {
         let reply = rt.recall_memory("walrus", Some(name)).await.unwrap();
-        assert!(!reply.to_string().contains("4111"), "{name}: {reply}");
+        assert!(!leaks_card(&reply.to_string()), "{name}: {reply}");
         assert!(
             bodies(&reply).iter().any(|b| b.contains("walrus clean")),
             "{name} found nothing: {reply}"
         );
     }
+}
+
+/// Every file under `dir` with its bytes, links named by their target.
+fn tree(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut queue = vec![dir.to_owned()];
+    while let Some(dir) = queue.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if kind.is_symlink() {
+                let target = std::fs::read_link(&path).unwrap();
+                files.insert(path, target.to_string_lossy().as_bytes().to_vec());
+            } else if kind.is_dir() {
+                queue.push(path);
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// A vault `my-brain` under a temp root, written to by a notes source.
+fn writable_notes(root: &std::path::Path) -> Arc<Notes> {
+    put(root, "my-brain/.obsidian/app.json", "{}");
+    let notes = Arc::new(Notes::new(Config {
+        folders: vec![root.to_owned()],
+        notes: Some(NotesTarget {
+            vault: "my-brain".into(),
+            folder: "Sohi".into(),
+        }),
+        ..Config::default()
+    }));
+    notes.refresh();
+    notes
+}
+
+fn names_in(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A note is a new Markdown file in the vault's `Sohi` folder, found by the
+/// next recall; the vault's other notes stay as they were.
+#[tokio::test]
+async fn a_note_is_a_new_file_in_sohi() {
+    let root = tempfile::tempdir().unwrap();
+    put(root.path(), "my-brain/Daily.md", "Rate limits are fine.\n");
+    let notes = writable_notes(root.path());
+    assert_eq!(notes.access(), Access::Append);
+    let before = tree(root.path());
+
+    let id = notes
+        .save("# Rate limit\nWe hit 429 at 100 requests per minute.")
+        .await
+        .unwrap();
+    assert!(id.as_str().unwrap().starts_with("my-brain/"), "{id}");
+    notes
+        .save("We saw a rate limit of 100 requests per minute today")
+        .await
+        .unwrap();
+    let sohi = root.path().join("my-brain/Sohi");
+    assert_eq!(
+        names_in(&sohi),
+        ["Rate limit.md", "We saw a rate limit of 100 requests.md"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(sohi.join("Rate limit.md")).unwrap(),
+        "# Rate limit\nWe hit 429 at 100 requests per minute.\n"
+    );
+    let after = tree(root.path());
+    for (path, bytes) in &before {
+        assert_eq!(after.get(path), Some(bytes), "{}", path.display());
+    }
+
+    // No refresh: the write marked the index stale, so it is read again.
+    let start = Instant::now();
+    loop {
+        let hits = notes.recall("429").await.unwrap();
+        if hits.iter().any(|h| h.body.contains("Rate limit.md")) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "never found");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Spoken as a note, it lands there too and says so.
+    let (mut rt, _dir) = runtime();
+    rt.sources.add(notes.clone()).unwrap();
+    let args = json!({"fact":"Deploys freeze on Fridays","kind":"note"});
+    let reply = reflexdesk::tools::client_tool(&rt, "save_memory", args)
+        .await
+        .unwrap();
+    assert_eq!(reply["saved"], true, "{reply}");
+    assert_eq!(reply["message"], "Saved to Obsidian.", "{reply}");
+    assert!(sohi.join("Deploys freeze on Fridays.md").is_file());
+    assert!(rt.store.recall("", &[]).unwrap().is_empty());
+}
+
+/// File names come from the user's words: they never leave `Sohi`, never
+/// replace a file and never follow a link out of the vault.
+#[tokio::test]
+async fn note_names_never_escape_or_overwrite() {
+    let root = tempfile::tempdir().unwrap();
+    put(root.path(), "my-brain/Sohi/Dup.md", "Mine.\n");
+    put(root.path(), "my-brain/x.md", "Top.\n");
+    let notes = writable_notes(root.path());
+    let before = tree(root.path());
+    let long = "a".repeat(300);
+    for text in [
+        "# ../x\nup",
+        "# /etc/x\nabsolute",
+        "# .h\nhidden",
+        "# \nno title",
+        "!!! ???",
+        &format!("# {long}\nlong"),
+        "# Dup\none",
+        "# Dup\ntwo",
+        "# a/../../b\\c:d*e\nmixed",
+    ] {
+        notes.save(text).await.unwrap();
+    }
+    let sohi = root.path().join("my-brain/Sohi");
+    let names = names_in(&sohi);
+    let dated: Vec<_> = names.iter().filter(|n| n.starts_with("Not ")).collect();
+    assert_eq!(dated.len(), 2, "{names:?}");
+    for name in &dated {
+        // "Not YYYY-MM-DD HHmm.md", or with a suffix when both land at once.
+        let stem = name.trim_end_matches(".md");
+        let date = &stem[4..];
+        assert!(date.len() >= 15, "{name}");
+        assert!(
+            date[..15].chars().enumerate().all(|(i, c)| match i {
+                4 | 7 => c == '-',
+                10 => c == ' ',
+                _ => c.is_ascii_digit(),
+            }),
+            "{name}"
+        );
+    }
+    let mut named: Vec<_> = names
+        .iter()
+        .filter(|n| !n.starts_with("Not "))
+        .cloned()
+        .collect();
+    named.sort();
+    let mut expected = vec![
+        "Dup 2.md".to_owned(),
+        "Dup 3.md".to_owned(),
+        "Dup.md".to_owned(),
+        "a b c d e.md".to_owned(),
+        "etc x.md".to_owned(),
+        "h.md".to_owned(),
+        "x.md".to_owned(),
+        format!("{}.md", "a".repeat(80)),
+    ];
+    expected.sort();
+    assert_eq!(named, expected);
+    // Nothing that was there changed, and nothing new outside `Sohi`.
+    let after = tree(root.path());
+    for (path, bytes) in &before {
+        assert_eq!(after.get(path), Some(bytes), "{}", path.display());
+    }
+    for path in after.keys().filter(|p| !before.contains_key(*p)) {
+        assert_eq!(path.parent(), Some(sohi.as_path()), "{}", path.display());
+    }
+
+    // A `Sohi` that is a link, or a file, takes nothing.
+    #[cfg(unix)]
+    {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        put(root.path(), "my-brain/.obsidian/app.json", "{}");
+        std::os::unix::fs::symlink(outside.path(), root.path().join("my-brain/Sohi")).unwrap();
+        let notes = writable_notes(root.path());
+        assert!(notes.save("# Away\nx").await.is_err());
+        assert!(names_in(outside.path()).is_empty());
+
+        // A link to another folder of the same vault passes the parent
+        // check; only the link check stops it.
+        let root = tempfile::tempdir().unwrap();
+        put(root.path(), "my-brain/.obsidian/app.json", "{}");
+        put(root.path(), "my-brain/Private/Diary.md", "Mine.\n");
+        let private = root.path().join("my-brain/Private");
+        std::os::unix::fs::symlink(&private, root.path().join("my-brain/Sohi")).unwrap();
+        let notes = writable_notes(root.path());
+        let before = tree(&private);
+        assert!(notes.save("# In\nx").await.is_err());
+        assert_eq!(tree(&private), before);
+    }
+    let root = tempfile::tempdir().unwrap();
+    put(root.path(), "my-brain/Sohi", "a file\n");
+    let notes = writable_notes(root.path());
+    assert!(notes.save("# In\nx").await.is_err());
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("my-brain/Sohi")).unwrap(),
+        "a file\n"
+    );
+}
+
+/// With note writing off, or no vault of that name, a note is refused and
+/// the actor keeps it on the device, saying so.
+#[tokio::test]
+async fn a_note_with_writing_off_or_no_vault_stays_on_the_device() {
+    let root = tempfile::tempdir().unwrap();
+    put(root.path(), "my-brain/.obsidian/app.json", "{}");
+    let off = Arc::new(Notes::new(Config {
+        folders: vec![root.path().to_owned()],
+        ..Config::default()
+    }));
+    off.refresh();
+    assert_eq!(off.access(), Access::ReadOnly);
+    let (mut rt, _dir) = runtime();
+    rt.sources.add(off).unwrap();
+    let args = json!({"fact":"Deploys freeze on Fridays","kind":"note"});
+    let reply = reflexdesk::tools::client_tool(&rt, "save_memory", args.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        reply["message"],
+        "I could not write to Obsidian, so I kept it on this device."
+    );
+    assert_eq!(rt.store.recall("", &[]).unwrap().len(), 1);
+
+    let elsewhere = Arc::new(Notes::new(Config {
+        folders: vec![root.path().to_owned()],
+        notes: Some(NotesTarget {
+            vault: "work".into(),
+            folder: "Sohi".into(),
+        }),
+        ..Config::default()
+    }));
+    elsewhere.refresh();
+    assert!(elsewhere.save("# A\nb").await.is_err());
+    assert_eq!(names_in(&root.path().join("my-brain")), [".obsidian"]);
+}
+
+/// Every one of the 60 eval rows, spoken as a recall and as a save and,
+/// when the run path takes it as memory, typed: no file that was in the
+/// vault before is changed, moved or removed. New notes only appear in
+/// `Sohi`. A temp vault, the real notes and knowledge sources over it, and
+/// a fake Honcho; nothing real is touched.
+#[tokio::test]
+async fn no_existing_note_changes_after_all_60_rows() {
+    use reflexdesk::{engine::preview, model::Origin};
+    let root = tempfile::tempdir().unwrap();
+    for (file, text) in [
+        (
+            "my-brain/Daily.md",
+            "# Daily\nRate limit 429 seen at noon.\n",
+        ),
+        (
+            "my-brain/Taslak.md",
+            "# Taslak\nTaslak notum: API anahtarı eski.\n",
+        ),
+        (
+            "my-brain/Toplantı/Notlar.md",
+            "Toplantı notlarım: rate limit, Honcho, deploy.\n",
+        ),
+        (
+            "my-brain/Sohi/Earlier.md",
+            "# Earlier\nA note Sohi wrote before.\n",
+        ),
+        // The name a row's note would take: it gets a suffix, never replaces this.
+        (
+            "my-brain/Sohi/Make a note of the rate limit we.md",
+            "Written by hand, keep.\n",
+        ),
+        (
+            "my-brain/Templates/Client email.md",
+            "Tone: short and warm.\n",
+        ),
+        (
+            "A/docs/knowledge/index.md",
+            "---\ntitle: A\n---\n# A\nWe decided on SQLite.\n",
+        ),
+        (
+            "A/docs/knowledge/decisions.md",
+            "---\ntitle: Decisions\n---\nKararlar: SQLite, kısa cevap, glossary seam.\n",
+        ),
+    ] {
+        put(root.path(), file, text);
+    }
+    let notes = writable_notes(root.path());
+    let knowledge = Arc::new(Knowledge::new(Config {
+        folders: vec![root.path().to_owned()],
+        ..Config::default()
+    }));
+    knowledge.refresh();
+    let honcho = Fake::new(
+        "honcho",
+        Access::ReadWrite,
+        &[("c1", "Prefers short replies in Turkish.")],
+    );
+    let (mut rt, _dir) = runtime();
+    rt.sources.add(notes).unwrap();
+    rt.sources.add(knowledge).unwrap();
+    rt.sources.add(honcho.clone()).unwrap();
+    let before = tree(root.path());
+
+    let path = format!(
+        "{}/tests/fixtures/memory-router-eval.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let eval: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let rows = eval["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 60);
+    let mut typed = 0;
+    for row in rows {
+        let text = row["text"].as_str().unwrap();
+        // Errors (a refusal, a guarded word) are fine: only the vault counts.
+        let _ =
+            reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": text })).await;
+        let _ = reflexdesk::tools::client_tool(&rt, "save_memory", json!({ "fact": text })).await;
+        let _ = reflexdesk::tools::client_tool(
+            &rt,
+            "save_memory",
+            json!({ "fact": text, "kind": "note" }),
+        )
+        .await;
+        if preview::preview(text, preview::Context::default())
+            .route
+            .starts_with("memory.")
+        {
+            typed += 1;
+            let _ = rt
+                .run(format!("e{}", row["id"]), text.into(), Origin::Local)
+                .await;
+        }
+    }
+    assert!(typed > 0);
+
+    let after = tree(root.path());
+    for (path, bytes) in &before {
+        assert_eq!(after.get(path), Some(bytes), "changed: {}", path.display());
+    }
+    let sohi = root.path().join("my-brain/Sohi");
+    for path in after.keys().filter(|p| !before.contains_key(*p)) {
+        assert_eq!(
+            path.parent(),
+            Some(sohi.as_path()),
+            "new file outside Sohi: {}",
+            path.display()
+        );
+    }
+    // The notes did go somewhere: the run wrote new notes, and Honcho was
+    // asked to save (row 60's summary among them).
+    assert!(after.len() > before.len());
+    assert!(honcho.calls().iter().any(|c| c.starts_with("save ")));
+}
+
+/// The test card's first group, alone, not digits inside a longer number
+/// such as a nanosecond timestamp.
+fn leaks_card(text: &str) -> bool {
+    regex::Regex::new(r"(^|\D)4111(\D|$)")
+        .unwrap()
+        .is_match(text)
+}
+
+#[test]
+fn leaks_card_ignores_digits_inside_longer_numbers() {
+    assert!(!leaks_card(r#"{"at":"641112305"}"#));
+    assert!(leaks_card("walrus xx 4111 11"));
+    assert!(leaks_card("4111"));
 }

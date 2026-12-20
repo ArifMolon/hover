@@ -1,0 +1,32 @@
+{
+  "source": "R06 independent review, fresh utterances F01-F25 (my-docs/reports/R06-review.md), added before the follow-up fixes. Not for tuning single sentences; its score is printed, not asserted.",
+  "note": "Same labels as memory-router-eval.json: op is the op after policy, owner null means not memory. F04, F19, F20, F24 are the reviewer's judgement calls.",
+  "projects": ["örnek-app", "Proje A"],
+  "rows": [
+    {"id": 1, "text": "What's my favourite programming language?", "lang": "en", "owner": "honcho", "op": "read"},
+    {"id": 2, "text": "Kısa cevapları sevdiğimi unutma.", "lang": "tr", "owner": "honcho", "op": "write"},
+    {"id": 3, "text": "Bana nasıl hitap edilmesini isterim?", "lang": "tr", "owner": "honcho", "op": "read"},
+    {"id": 4, "text": "Bundan sonra bana daily summary'yi bullet list olarak ver.", "lang": "mix", "owner": "honcho", "op": "write"},
+    {"id": 5, "text": "örnek-app'te hangi API endpoint'leri dokümante edilmiş?", "lang": "mix", "owner": "knowledge", "op": "read"},
+    {"id": 6, "text": "Bu repo'nun lesson'larına 'flaky test' maddesini ekle.", "lang": "mix", "owner": "knowledge", "op": "refuse"},
+    {"id": 7, "text": "Add a glossary entry for 'tenant' in Proje A.", "lang": "en", "owner": "knowledge", "op": "refuse"},
+    {"id": 8, "text": "Obsidian'a 'kitap önerileri' başlıklı yeni bir not yaz.", "lang": "tr", "owner": "notes", "op": "write"},
+    {"id": 9, "text": "Pull up my meeting notes from Tuesday.", "lang": "en", "owner": "notes", "op": "read"},
+    {"id": 10, "text": "Vault'taki eski fikir notlarını temizle.", "lang": "tr", "owner": "notes", "op": "refuse"},
+    {"id": 11, "text": "Günlük notuma şunu ekle: koşu 5 km.", "lang": "tr", "owner": "notes", "op": "refuse"},
+    {"id": 12, "text": "Geçen hafta hangi workflow'ları çalıştırdın?", "lang": "mix", "owner": "local", "op": "read"},
+    {"id": 13, "text": "Erase the 'invoice export' workflow.", "lang": "en", "owner": "local", "op": "delete"},
+    {"id": 14, "text": "Bu adım dizisini 'haftalık rapor' adıyla akış olarak kaydet.", "lang": "tr", "owner": "local", "op": "write"},
+    {"id": 15, "text": "Forget everything about my old address.", "lang": "en", "owner": "local", "op": "delete", "also_read": "honcho"},
+    {"id": 16, "text": "Bu dosyayı masaüstüne kaydet.", "lang": "tr", "owner": null, "op": null},
+    {"id": 17, "text": "Remember to mute notifications during the call.", "lang": "en", "owner": null, "op": null},
+    {"id": 18, "text": "Not defterini aç.", "lang": "tr", "owner": null, "op": null},
+    {"id": 19, "text": "Send a note to Ayşe saying I'll be late.", "lang": "en", "owner": null, "op": null},
+    {"id": 20, "text": "Is this function always called before init?", "lang": "en", "owner": null, "op": null},
+    {"id": 21, "text": "Delete the old screenshots from the Desktop.", "lang": "en", "owner": null, "op": null},
+    {"id": 22, "text": "Proje A'nın build script'ini çalıştır.", "lang": "tr", "owner": null, "op": null},
+    {"id": 23, "text": "Remind me to call my mother at six.", "lang": "en", "owner": null, "op": null},
+    {"id": 24, "text": "Forget it, just close the window.", "lang": "en", "owner": null, "op": null},
+    {"id": 25, "text": "Kodda 'remember me' checkbox'ını kaldır.", "lang": "tr", "owner": null, "op": null}
+  ]
+}

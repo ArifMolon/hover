@@ -44,10 +44,22 @@
         "reach": "voice"
       },
       {
+        "icon": "trash",
+        "label": "Forget Memory",
+        "name": "forget_memory",
+        "reach": "native"
+      },
+      {
         "icon": "wrench",
         "label": "Tool",
         "name": "pause_or_stop_agent",
         "reach": "voice"
+      },
+      {
+        "icon": "play",
+        "label": "Run taught flow",
+        "name": "run_taught_flow",
+        "reach": "native"
       },
       {
         "icon": "image-square",
@@ -127,7 +139,7 @@
       "type": "function"
     },
     {
-      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source when the question clearly belongs to one; leave it out to search every source.",
+      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source as a hint when the question clearly belongs to one; words that name another source are routed there. Leave it out to search every source.",
       "name": "recall_memory",
       "parameters": {
         "properties": {
@@ -152,11 +164,19 @@
       "type": "function"
     },
     {
-      "description": "Save a short non-sensitive fact when explicitly asked.",
+      "description": "Save a short non-sensitive fact when explicitly asked. Put the words to keep in fact, not \"this\" or \"that\". Set kind as a hint: preference for how the user likes things done, note for something the user wants written down as a note, fact for anything else; words that name a place are routed there.",
       "name": "save_memory",
       "parameters": {
         "properties": {
           "fact": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "preference",
+              "note",
+              "fact"
+            ],
             "type": "string"
           }
         },
@@ -251,7 +271,7 @@
       "tool_type": "client"
     },
     {
-      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source when the question clearly belongs to one; leave it out to search every source.",
+      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source as a hint when the question clearly belongs to one; words that name another source are routed there. Leave it out to search every source.",
       "expects_response": true,
       "name": "recall_memory",
       "parameter_mode": "strict",
@@ -281,7 +301,7 @@
       "tool_type": "client"
     },
     {
-      "description": "Save a short non-sensitive fact when explicitly asked.",
+      "description": "Save a short non-sensitive fact when explicitly asked. Put the words to keep in fact, not \"this\" or \"that\". Set kind as a hint: preference for how the user likes things done, note for something the user wants written down as a note, fact for anything else; words that name a place are routed there.",
       "expects_response": true,
       "name": "save_memory",
       "parameter_mode": "strict",
@@ -291,6 +311,14 @@
           "fact": {
             "maxLength": 1600,
             "minLength": 1,
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "preference",
+              "note",
+              "fact"
+            ],
             "type": "string"
           }
         },
@@ -374,7 +402,7 @@
     },
     {
       "behavior": "BLOCKING",
-      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source when the question clearly belongs to one; leave it out to search every source.",
+      "description": "Find a saved fact the user asks to recall, or look something up in the user's projects, notes, or in what the user's other assistants learned about the user. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles; notes holds the user's personal notes, research and drafts in Obsidian; honcho holds what the user's other assistants learned about the user: preferences, habits, people and ongoing work. Set source as a hint when the question clearly belongs to one; words that name another source are routed there. Leave it out to search every source.",
       "name": "recall_memory",
       "parameters": {
         "properties": {
@@ -399,11 +427,19 @@
     },
     {
       "behavior": "BLOCKING",
-      "description": "Save a short non-sensitive fact when explicitly asked.",
+      "description": "Save a short non-sensitive fact when explicitly asked. Put the words to keep in fact, not \"this\" or \"that\". Set kind as a hint: preference for how the user likes things done, note for something the user wants written down as a note, fact for anything else; words that name a place are routed there.",
       "name": "save_memory",
       "parameters": {
         "properties": {
           "fact": {
+            "type": "STRING"
+          },
+          "kind": {
+            "enum": [
+              "preference",
+              "note",
+              "fact"
+            ],
             "type": "STRING"
           }
         },
@@ -415,11 +451,46 @@
     },
     {
       "behavior": "BLOCKING",
+      "description": "Forget a saved fact when explicitly asked. Put what the fact is about in about. Every match on this device and in Honcho is shown on a confirmation card and deleted only after the user approves.",
+      "name": "forget_memory",
+      "parameters": {
+        "properties": {
+          "about": {
+            "type": "STRING"
+          }
+        },
+        "required": [
+          "about"
+        ],
+        "type": "OBJECT"
+      }
+    },
+    {
+      "behavior": "BLOCKING",
       "description": "Immediately stop a desktop run. Use on any request to stop, pause or cancel.",
       "name": "pause_or_stop_agent",
       "parameters": {
         "properties": {},
         "required": [],
+        "type": "OBJECT"
+      }
+    },
+    {
+      "behavior": "BLOCKING",
+      "description": "Run a flow the user taught by recording it. flow is the saved flow's exact name; inputs is a JSON object with the values the flow asks for. Steps that cannot be undone ask the user first.",
+      "name": "run_taught_flow",
+      "parameters": {
+        "properties": {
+          "flow": {
+            "type": "STRING"
+          },
+          "inputs": {
+            "type": "STRING"
+          }
+        },
+        "required": [
+          "flow"
+        ],
         "type": "OBJECT"
       }
     },
@@ -541,8 +612,8 @@
   "listed": [
     "Use inspect_screen to answer questions about a window, research_with_firecrawl for web research, save_memory to save a fact and recall_memory to find a saved fact.",
     "Use inspect_screen to answer questions about a window, research_with_firecrawl for web research, save_memory to save a fact, and recall_memory to find a saved fact.",
-    "Use generate_image for new images, control_studio for edits and control_app_ui for Hover panels.",
-    "Use generate_image for new images, control_studio for edits, and control_app_ui for Hover panels."
+    "Use generate_image for new images, control_studio for edits, control_app_ui for Hover panels and run_taught_flow to run a taught flow.",
+    "Use generate_image for new images, control_studio for edits, control_app_ui for Hover panels, and run_taught_flow to run a taught flow."
   ],
   "mcp": [
     {
@@ -918,10 +989,35 @@
         "properties": {
           "fact": {
             "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "preference",
+              "note",
+              "fact"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "fact"
+        ],
+        "type": "object"
+      },
+      "type": "function"
+    },
+    {
+      "description": "Forget a saved fact when explicitly asked. Put what the fact is about in about. Every match on this device and in Honcho is shown on a confirmation card and deleted only after the user approves.",
+      "name": "forget_memory",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "about": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "about"
         ],
         "type": "object"
       },
@@ -934,6 +1030,26 @@
         "additionalProperties": false,
         "properties": {},
         "required": [],
+        "type": "object"
+      },
+      "type": "function"
+    },
+    {
+      "description": "Run a flow the user taught by recording it. flow is the saved flow's exact name; inputs is a JSON object with the values the flow asks for. Steps that cannot be undone ask the user first.",
+      "name": "run_taught_flow",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "flow": {
+            "type": "string"
+          },
+          "inputs": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow"
+        ],
         "type": "object"
       },
       "type": "function"
