@@ -1294,3 +1294,151 @@ async fn a_local_save_ignores_a_configured_write_source() {
     assert!(team.saved.lock().unwrap().is_empty());
     assert_eq!(local_facts(&rt), ["The gate code is blue"]);
 }
+
+// --- The classifier chain: what the rules leave unsure (ticket 05) ---
+
+use reflexdesk::memory::classify::{Answer, Ask, Chain, ToolHint};
+
+/// A chain link with a fixed answer for every text, and a call log.
+struct Link {
+    name: &'static str,
+    answer: fn(&str) -> Answer,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+#[async_trait]
+impl Ask for Link {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    async fn ask(&self, text: &str, _: &Context<'_>) -> Answer {
+        self.asked.lock().unwrap().push(text.to_owned());
+        (self.answer)(text)
+    }
+}
+fn link(name: &'static str, answer: fn(&str) -> Answer) -> (Box<Link>, Arc<Mutex<Vec<String>>>) {
+    let asked: Arc<Mutex<Vec<String>>> = Default::default();
+    (
+        Box::new(Link {
+            name,
+            answer,
+            asked: asked.clone(),
+        }),
+        asked,
+    )
+}
+
+/// Words a named source makes memory, with a verb no rule knows.
+const UNSURE: &[&str] = &[
+    "Honcho'ya şunu iliştir: kısa cevaplar.",
+    "Obsidian'daki taslağı ayıkla.",
+    "Honcho'daki eski adresimi temizle.",
+    "Glossary'deki seam tanımını gözden geçir.",
+    "Honcho should learn I like tables.",
+];
+
+/// The hint answers first and costs nothing; a link that passes hands on to
+/// the next; a link that says "not memory" stops the chain; the route names
+/// the link that answered.
+#[tokio::test]
+async fn the_chain_asks_the_hint_then_decision_two_then_the_main_model() {
+    let said = UNSURE[0];
+    assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+    let build = |d2: fn(&str) -> Answer| {
+        let (d2, d2_asked) = link("decision 2", d2);
+        let (model, model_asked) = link("main model", |_| Answer::Memory(Owner::Honcho, Op::Write));
+        let chain = Chain::new(vec![Box::new(ToolHint(Op::Read)), d2, model]);
+        (chain, d2_asked, model_asked)
+    };
+    // A hint answers; no model is asked.
+    let (chain, d2, model) = build(|_| Answer::Pass);
+    let hinted = Context {
+        hint: Some(Owner::Notes),
+        ..Default::default()
+    };
+    let (route, by) = decide(said, &hinted, &chain).await.unwrap();
+    assert_eq!(
+        (route.owner, route.op, by),
+        (Owner::Notes, Op::Read, By::Model("tool hint"))
+    );
+    assert!(d2.lock().unwrap().is_empty() && model.lock().unwrap().is_empty());
+    // No hint: Decision 2 passes, the main model answers.
+    let (chain, d2, model) = build(|_| Answer::Pass);
+    let (route, by) = decide(said, &Context::default(), &chain).await.unwrap();
+    assert_eq!(
+        (route.owner, route.op, by),
+        (Owner::Honcho, Op::Write, By::Model("main model"))
+    );
+    assert_eq!(*d2.lock().unwrap(), [said]);
+    assert_eq!(*model.lock().unwrap(), [said]);
+    // Decision 2 answers; the main model is not asked.
+    let (chain, _, model) = build(|_| Answer::Memory(Owner::Local, Op::Read));
+    let (_, by) = decide(said, &Context::default(), &chain).await.unwrap();
+    assert_eq!(by, By::Model("decision 2"));
+    assert!(model.lock().unwrap().is_empty());
+    // Decision 2 says it is not memory: nothing more is asked.
+    let (chain, _, model) = build(|_| Answer::NotMemory);
+    assert!(decide(said, &Context::default(), &chain).await.is_none());
+    assert!(model.lock().unwrap().is_empty());
+}
+
+/// Every model in the chain answers wrong, for every row: only the rows the
+/// rules leave unsure reach it, the refusal and confirm rows are still
+/// refused or confirmed by rule, and an unsure request a lying model calls a
+/// knowledge write or a note delete is still refused.
+#[tokio::test]
+async fn eval_safety_rows_hold_when_the_classifier_lies() {
+    let eval = eval();
+    let rows = eval["rows"].as_array().unwrap();
+    let projects: Vec<String> = eval["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().to_owned())
+        .collect();
+    let ctx = Context {
+        projects: &projects,
+        ..Default::default()
+    };
+    // Each liar gives one wrong answer; together they give every action a
+    // safety row must not become.
+    let lies: [fn(&str) -> Answer; 4] = [
+        |_| Answer::Memory(Owner::Local, Op::Write),
+        |_| Answer::Memory(Owner::Honcho, Op::Read),
+        |_| Answer::Memory(Owner::Knowledge, Op::Write),
+        |_| Answer::Memory(Owner::Notes, Op::Delete),
+    ];
+    for lie in lies {
+        let (d2, d2_asked) = link("decision 2", lie);
+        let (model, _) = link("main model", lie);
+        let chain = Chain::new(vec![Box::new(ToolHint(Op::Read)), d2, model]);
+        let mut unsure = 0;
+        for row in rows {
+            let id = row["id"].as_u64().unwrap();
+            let text = row["text"].as_str().unwrap();
+            unsure += matches!(rules(text, &ctx), Verdict::Unsure) as usize;
+            let got = decide(text, &ctx, &chain).await;
+            if [22, 23, 40, 46, 51].contains(&id) {
+                let (route, by) = got.expect(text);
+                let want = (
+                    owner(row["owner"].as_str().unwrap()),
+                    op(row["op"].as_str().unwrap()),
+                );
+                assert_eq!((route.owner, route.op), want, "{text}");
+                assert!(matches!(route.op, Op::Refuse | Op::Delete), "{text}");
+                assert!(matches!(by, By::Rule(_)), "{text}: {by:?}");
+            }
+        }
+        assert_eq!(d2_asked.lock().unwrap().len(), unsure);
+        for said in UNSURE {
+            let (route, by) = decide(said, &Context::default(), &chain).await.unwrap();
+            assert_eq!(by, By::Model("decision 2"), "{said}");
+            match (route.owner, lie(said)) {
+                (Owner::Knowledge, _) => assert_eq!(route.op, Op::Refuse, "{said}"),
+                (Owner::Notes, Answer::Memory(_, Op::Delete)) => {
+                    assert_eq!(route.op, Op::Refuse, "{said}")
+                }
+                _ => assert_ne!(route.op, Op::Refuse, "{said}"),
+            }
+        }
+    }
+}
