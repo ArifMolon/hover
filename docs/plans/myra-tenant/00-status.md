@@ -9,7 +9,7 @@
 - [x] 02 permissions + patient-text gate (a075417; review fixes in, report my-docs/reports/myra-02.md)
 - [x] 03 HTTP MCP source with OAuth (e8b72c0, bde7529; two review rounds; live sign-in waits on a1, a2)
 - [x] 04 typed chat uses read-only source tools (cea7982; two review rounds; live question waits on a1)
-- [ ] 05 Kommo work with a card per change (blocked by 02)
+- [x] 05 Kommo work with a card per change (0ad2d81; two review rounds; live checks wait on Arif; taught flows follow-up)
 - [x] 06 WhatsApp modes A and B (83bc9d3; two review rounds; live checks wait on Arif)
 - [ ] 07 WhatsApp mode C list grant + daily cap (blocked by 06)
 - [x] 08 Semroi admin v1 (local repo /Users/mimr/Projects/Repos/semroi-admin, reviewed, 21 tests; remote + deploy wait on Arif): Worker in Arif's Cloudflare account, new private repo semroi-admin, admin.semroi.com (a3 A; repo creation and deploy need Arif's go at build time)
