@@ -21,14 +21,14 @@ const local = 'http://127.0.0.1:17773/'
 const catalogue = {
   tools: JSON.parse(await readFile(new URL('../src-rust/tests/fixtures/tool-catalogue.json', import.meta.url), 'utf8')).catalogue.tools,
   providers: [
-    { id: 'codex', label: 'Codex · ChatGPT', short: 'Codex', description: 'Uses your ChatGPT subscription through Codex CLI.' },
-    { id: 'claude', label: 'Claude · Subscription', short: 'Claude', description: 'Uses your selected account through Claude Code.' },
-    { id: 'anthropic', label: 'Anthropic API', short: 'Anthropic API', description: 'Uses the Messages API with your Anthropic key.' },
-    { id: 'gemini', label: 'Gemini 4 Neon · API', short: 'Neon', description: 'Google AI credits · Shares a key with Decision 2 and Gemini Live.' },
-    { id: 'carbon', label: 'Gemini 4 Carbon · API', short: 'Carbon', description: 'Google AI credits · Shares a key with Decision 2 and Gemini Live.' },
-    { id: 'local', label: 'Local model', short: 'Local model', description: 'Use Ollama, LM Studio or another model server on this computer.' },
-    { id: 'compatible', label: 'Compatible API', short: 'Compatible API', description: 'This HTTPS endpoint receives your requests. Its key is tied to the saved API base.' },
-    { id: 'openai', label: 'OpenAI API', short: 'OpenAI API', description: 'Uses the Responses API with storage disabled.' },
+    { id: 'codex', label: 'Codex · ChatGPT', short: 'Codex', description: 'Uses your ChatGPT subscription through Codex CLI.', family: 'codex', billing: 'account', needs_key: false, lists_models: true },
+    { id: 'claude', label: 'Claude · Subscription', short: 'Claude', description: 'Uses your selected account through Claude Code.', family: 'claude', billing: 'account', needs_key: false, lists_models: false },
+    { id: 'anthropic', label: 'Anthropic API', short: 'Anthropic API', description: 'Uses the Messages API with your Anthropic key.', family: 'claude', billing: 'api', needs_key: true, lists_models: true },
+    { id: 'gemini', label: 'Gemini 4 Neon · API', short: 'Neon', description: 'Google AI credits · Shares a key with Decision 2 and Gemini Live.', family: 'gemini', billing: 'api', needs_key: true, lists_models: false },
+    { id: 'carbon', label: 'Gemini 4 Carbon · API', short: 'Carbon', description: 'Google AI credits · Shares a key with Decision 2 and Gemini Live.', family: 'gemini', billing: 'api', needs_key: true, lists_models: false },
+    { id: 'local', label: 'Local model', short: 'Local model', description: 'Use Ollama, LM Studio or another model server on this computer.', family: 'local', billing: 'loopback', needs_key: false, lists_models: true },
+    { id: 'compatible', label: 'Compatible API', short: 'Compatible API', description: 'This HTTPS endpoint receives your requests. Its key is tied to the saved API base.', family: 'compatible', billing: 'endpoint', needs_key: false, lists_models: true },
+    { id: 'openai', label: 'OpenAI API', short: 'OpenAI API', description: 'Uses the Responses API with storage disabled.', family: 'codex', billing: 'api', needs_key: true, lists_models: true },
   ],
 }
 const fixtures = (catalogue) => {

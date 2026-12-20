@@ -12,9 +12,9 @@ const seed = [...tools]
 
 test('A snapshot without the catalogue leaves the interface usable', () => {
   readCatalogue(undefined)
-  readCatalogue({})
+  readCatalogue({}, { vessel: 'gemini' })
   assert.deepEqual(tools, seed)
-  assert.equal(providers.gemini, 'gemini')
+  assert.deepEqual(providers, { gemini: 'gemini' })
   assert.equal(voiceToolName('save_memory'), 'Tool')
 })
 
@@ -33,7 +33,7 @@ test('Names, icons, tool lists and provider labels come from the snapshot', () =
     tools: [...published, orca, extra],
     providers: [
       { id: 'gemini', label: 'Neon label', short: 'Neon', description: 'About Neon' },
-      { id: 'unheard_of', label: 'x', short: 'x', description: 'x' },
+      { id: 'unheard_of', label: 'New', short: 'x', description: 'x' },
     ],
     added: true,
   })
@@ -47,7 +47,7 @@ test('Names, icons, tool lists and provider labels come from the snapshot', () =
   assert.equal(providers.gemini, 'Neon label')
   assert.equal(providerShort.gemini, 'Neon')
   assert.equal(providerDescriptions.gemini, 'About Neon')
-  assert.equal(Object.hasOwn(providers, 'unheard_of'), false)
+  assert.deepEqual(Object.keys(providers), ['gemini', 'unheard_of'])
 })
 
 test('Every published icon is in the sprite', () => {

@@ -15,6 +15,7 @@ import {
   googleVoice,
   providers,
   providerShort,
+  providerFacts,
   readCatalogue,
   executionChoice,
   modeName,
@@ -665,7 +666,7 @@ function renderStatus() {
     model.querySelector('span').textContent =
       preset?.[0] || state.prefs[v + '_model'] || providerShort[v] || providers[v]
     model.querySelector('small').textContent =
-      preset?.[1] || { local: 'Local', codex: 'CLI', claude: 'CLI' }[v] || 'API'
+      preset?.[1] || { loopback: 'Local', account: 'CLI' }[providerFacts[v]?.billing] || 'API'
     $('.quick-mode span').textContent = mode
     $('.quick-mode').setAttribute('aria-label', 'Mode · ' + mode)
     $('.quick-mode').classList.toggle('bypass', state.mode === 'yolo')
@@ -746,7 +747,7 @@ function renderSettings(data) {
     renderFeed()
   }
   state = { ...state, ...data }
-  readCatalogue(data.catalogue)
+  readCatalogue(data.catalogue, state.prefs)
   const { prefs: p, keys: k, cost } = state
   if (floating) document.body.classList.toggle('native-glass', !!state.native_glass)
   if ('voice_active' in data) connected = !!data.voice_active
