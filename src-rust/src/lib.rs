@@ -1,5 +1,6 @@
 //! The UI, speech sessions and local integrations share a single action boundary.
 pub mod accounts;
+pub mod brand;
 pub mod connections;
 pub mod controls;
 pub mod decision;

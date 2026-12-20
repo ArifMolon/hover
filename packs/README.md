@@ -25,7 +25,8 @@ for each identifier.
 
 ## What a pack does not change
 
-The executable stays `reflexdesk`. Strings, window titles, the tray menu and the voice persona that
-live in Rust still say Hover, and so does the `Downloads/Hover` export folder. All packs share one
+The executable stays `reflexdesk`. Window titles, the tray menu and the voice persona take
+`productName` through `HOVER_BRAND`, which the macOS build script sets (`src-rust/src/brand.rs`).
+The tool catalogue, some error messages and the `Downloads/Hover` export folder still say Hover. All packs share one
 data folder, one Keychain service and one single-instance lock, so do not run two of them side by
 side. The Windows installer and `build-dmg.sh` build Hover only.
