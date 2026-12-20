@@ -637,6 +637,21 @@ mod tests {
         }
     }
 
+    /// R07 review L2: a check that fails is a no: no DELETE is sent, even
+    /// when the failing answer's body looks like the peer's own conclusion.
+    #[tokio::test]
+    async fn forget_sends_no_delete_when_the_check_fails() {
+        let mut answers = held_by(MINE);
+        answers[0].status = 500;
+        let server = fake::serve_each(answers).await;
+        let honcho = Honcho::new(config(&server.url));
+        assert!(honcho.forget(&json!("c_1-A")).await.is_err());
+        assert_eq!(
+            posts(&server),
+            ["GET /v3/workspaces/my%20space/conclusions/c_1-A HTTP/1.1"]
+        );
+    }
+
     /// A POST that lands but answers after the save's limit.
     fn slow_post(found: &'static str) -> Vec<fake::Answer> {
         vec![

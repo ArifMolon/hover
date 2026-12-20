@@ -1828,6 +1828,80 @@ async fn forget_reports_partial_failure() {
     );
 }
 
+/// A Honcho whose search waits until the test lets it answer.
+struct Gate {
+    shelf: Arc<Shelf>,
+    entered: tokio::sync::Notify,
+    open: tokio::sync::Notify,
+}
+#[async_trait]
+impl MemorySource for Gate {
+    fn name(&self) -> &str {
+        "honcho"
+    }
+    fn access(&self) -> Access {
+        Access::ReadWrite
+    }
+    async fn recall(&self, query: &str) -> Result<Vec<Hit>> {
+        self.entered.notify_one();
+        self.open.notified().await;
+        self.shelf.recall(query).await
+    }
+    async fn save(&self, _: &str) -> Result<Value> {
+        anyhow::bail!("not in this test")
+    }
+    async fn forget(&self, id: &Value) -> Result<bool> {
+        self.shelf.forget(id).await
+    }
+}
+
+/// R07 review L2: a typed forget whose job is paused before its card can
+/// open gets no yes from the job's review: nothing is deleted.
+#[tokio::test]
+async fn a_typed_forget_on_a_paused_job_deletes_nothing() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    rt.store
+        .save("The old API key lives in 1Password", &[])
+        .unwrap();
+    let shelf = Arc::new(Shelf {
+        name: "honcho",
+        facts: Mutex::new(vec![("c_1", "Old API key was rotated in March")]),
+        search_down: false,
+        delete_down: false,
+    });
+    let gate = Arc::new(Gate {
+        shelf: shelf.clone(),
+        entered: tokio::sync::Notify::new(),
+        open: tokio::sync::Notify::new(),
+    });
+    rt.sources.add(gate.clone()).unwrap();
+    let said = "Forget the fact about the old API key.";
+    let pause = async {
+        gate.entered.notified().await;
+        rt.lock.pause();
+        gate.open.notify_one();
+    };
+    let (out, ()) = tokio::join!(rt.run("p1".into(), said.into(), Origin::Local), pause);
+    assert!(rt.card().is_none());
+    assert_eq!(local_facts(&rt).len(), 1, "{out:?}");
+    assert_eq!(shelf.bodies().len(), 1, "{out:?}");
+}
+
+/// R07 review L2: a spoken forget while a desktop task holds the run lock
+/// gets an error from the card, not a yes: nothing is deleted.
+#[tokio::test]
+async fn a_spoken_forget_while_a_desktop_task_runs_deletes_nothing() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    let honcho = forget_scene(&mut rt);
+    let held = rt.lock.begin().expect("the lock is free");
+    let said = "Forget the fact about the old API key.";
+    let out = reflexdesk::tools::client_tool(&rt, "save_memory", json!({ "fact": said })).await;
+    assert!(rt.card().is_none());
+    assert_eq!(local_facts(&rt).len(), 2, "{out:?}");
+    assert_eq!(honcho.bodies().len(), 2, "{out:?}");
+    rt.lock.finish(held);
+}
+
 /// Story 21: a Honcho fact that holds a secret is found, shown masked on
 /// the card and in the reply, and deleted after yes.
 #[tokio::test]
