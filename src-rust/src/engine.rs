@@ -81,8 +81,8 @@ pub(crate) enum MemoryCall<'a> {
 /// `projects` are the bound projects, as the router's context names them.
 pub(crate) fn memory_call<'a>(goal: &'a str, projects: &[String]) -> Option<MemoryCall<'a>> {
     use crate::memory::route::{
-        clear, clear_write, command, fold, named_sources, policy, rules, this_project, Context,
-        Kind, Op, Owner, Route, Verdict,
+        asks_which_project, clear, clear_write, command, fold, named_sources, policy, rules,
+        this_project, Context, Kind, Op, Owner, Route, Verdict,
     };
     // A decision recorded in the project, named without a source name.
     static DECIDED: std::sync::LazyLock<regex::Regex> =
@@ -114,7 +114,10 @@ pub(crate) fn memory_call<'a>(goal: &'a str, projects: &[String]) -> Option<Memo
         Verdict::Memory(route, rule) => {
             let route = policy(route);
             match route.op {
-                Op::Read if clear(goal) => return Some(MemoryCall::Read(route, rule)),
+                // Story 6: a project question naming none asks which one.
+                Op::Read if clear(goal) || asks_which_project(goal, &route, &ctx) => {
+                    return Some(MemoryCall::Read(route, rule))
+                }
                 // Nothing is deleted before the card; the words still have to
                 // name what Sohi keeps, so "forget this tab group" stays a task.
                 Op::Delete
@@ -159,6 +162,16 @@ pub(crate) fn memory_call<'a>(goal: &'a str, projects: &[String]) -> Option<Memo
         (true, text) => Some(MemoryCall::Save(text)),
         (false, _) => Some(MemoryCall::Read(Route::everywhere(goal), "recall command")),
     }
+}
+
+/// A memory step's reply: the source's route stays in the trace, and the
+/// answer is named by the memory route that was carried out.
+fn handled(mut reply: Value, done: &str) -> Value {
+    if let Some(reply) = reply.as_object_mut() {
+        reply.remove("route");
+        reply.insert("handled_as".into(), json!(done));
+    }
+    reply
 }
 
 /// The job's own review as the memory forget's approver.
@@ -2359,13 +2372,20 @@ impl Runtime {
                 }
             }
         }
+        // A memory step names what it did; the preview had no bound projects
+        // or saw Decision 2's rewrite.
+        let done = output
+            .as_mut()
+            .ok()
+            .and_then(Value::as_object_mut)
+            .and_then(|v| v.remove("handled_as"));
         if origin == Origin::Local {
             let text = match &mut output {
                 Ok(v) => {
                     if v.is_object() {
                         v["via"] = json!(job.via);
                         v["trace"] = record.clone();
-                        v["route"] = json!(seen.route);
+                        v["route"] = done.unwrap_or_else(|| json!(seen.route));
                     }
                     if v["saved"].as_bool() == Some(true) {
                         // A save's sentence says where it went, or that it
@@ -2741,49 +2761,41 @@ impl Run<'_> {
         // router decides on the user's words, not the rewrite.
         if let Some(said) = self.memory_words.as_deref() {
             let last = crate::memory::last_result(&self.planning.prior_turns);
-            if let Some(mut found) = engine.route_unsure(said, c, last, &JobReview(self)).await? {
-                if let Some(found) = found.as_object_mut() {
-                    found.remove("route");
-                }
-                return Ok(found);
+            if let Some(found) = engine.route_unsure(said, c, last, &JobReview(self)).await? {
+                // Named by what was done, not by Decision 2's rewrite.
+                let done = match found["route"]["op"].as_str() {
+                    Some("delete") => "memory.forget",
+                    Some("write") => "memory.write",
+                    Some("refuse") => "memory.refuse",
+                    _ => "memory.recall",
+                };
+                return Ok(handled(found, done));
             }
         }
         match memory_call(goal, &projects) {
             Some(MemoryCall::Read(route, rule)) => {
                 let by = crate::memory::route::By::Rule(rule);
-                let mut found = engine.read_memory(Some(&route), by, goal).await?;
+                let found = engine.read_memory(Some(&route), by, goal).await?;
                 // The trace names the source; the reply does not.
-                if let Some(found) = found.as_object_mut() {
-                    found.remove("route");
-                }
-                return Ok(found);
+                return Ok(handled(found, "memory.recall"));
             }
             Some(MemoryCall::Forget(route, rule)) => {
                 let by = crate::memory::route::By::Rule(rule);
-                let mut done = engine
+                let done = engine
                     .forget_route(&route, by, goal, &JobReview(self))
                     .await?;
-                if let Some(done) = done.as_object_mut() {
-                    done.remove("route");
-                }
-                return Ok(done);
+                return Ok(handled(done, "memory.forget"));
             }
             Some(MemoryCall::Refuse(route, rule)) => {
                 let by = crate::memory::route::By::Rule(rule);
-                let mut refused = engine.refuse_memory(&route, by);
-                if let Some(refused) = refused.as_object_mut() {
-                    refused.remove("route");
-                }
-                return Ok(refused);
+                let refused = engine.refuse_memory(&route, by);
+                return Ok(handled(refused, "memory.refuse"));
             }
             Some(MemoryCall::Write(route, rule)) => {
                 let by = crate::memory::route::By::Rule(rule);
                 let last = crate::memory::last_result(&self.planning.prior_turns);
-                let mut saved = engine.write_memory(&route, by, goal, last).await?;
-                if let Some(saved) = saved.as_object_mut() {
-                    saved.remove("route");
-                }
-                return Ok(saved);
+                let saved = engine.write_memory(&route, by, goal, last).await?;
+                return Ok(handled(saved, "memory.write"));
             }
             Some(MemoryCall::Save(_)) => {
                 use crate::memory::route::{By, Context};
@@ -2794,11 +2806,8 @@ impl Run<'_> {
                     projects: &projects,
                     ..Default::default()
                 };
-                let mut saved = engine.save_memory(goal, ctx, by, last).await?;
-                if let Some(saved) = saved.as_object_mut() {
-                    saved.remove("route");
-                }
-                return Ok(saved);
+                let saved = engine.save_memory(goal, ctx, by, last).await?;
+                return Ok(handled(saved, "memory.save"));
             }
             None => {}
         }

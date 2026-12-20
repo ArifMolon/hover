@@ -135,7 +135,9 @@ impl Sources {
     pub(crate) fn projects(&self) -> Vec<String> {
         let mut projects: Vec<String> = Vec::new();
         for project in self.outside.iter().flat_map(|s| s.projects()) {
-            if !projects.contains(&project) {
+            // A bound folder may hold the assistant's own bundle: its name
+            // addresses Sohi, never a project.
+            if !projects.contains(&project) && !route::is_brand(&project) {
                 projects.push(project);
             }
         }

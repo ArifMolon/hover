@@ -508,9 +508,11 @@ static MEMORY_PLACE: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 /// Each outside source as named by its name, not by a cue like "this
-/// project": the one list the rules, the classifier chain's guard and the
-/// run path share.
-const SOURCE_NAMES: [(Owner, &str); 3] = [
+/// project". The classifier chain's guard (`named_sources`), the run path's
+/// refusal and forget gates and `NAMED_SOURCE` use it; `named_owner` keeps
+/// its own cues (`HONCHO`, `KNOWLEDGE`, `NOTES`). Not the seam's
+/// `memory::SOURCE_NAMES`, which names the sources the recall tool takes.
+const OWNER_NAMES: [(Owner, &str); 3] = [
     (Owner::Honcho, r"honcho\w*"),
     (
         Owner::Notes,
@@ -522,14 +524,14 @@ const SOURCE_NAMES: [(Owner, &str); 3] = [
     ),
 ];
 static NAMED: LazyLock<Vec<(Owner, Regex)>> = LazyLock::new(|| {
-    SOURCE_NAMES
+    OWNER_NAMES
         .iter()
         .map(|(owner, names)| (*owner, re(&format!(r"\b(?:{names})\b"))))
         .collect()
 });
 /// A memory source named by its name, or Sohi's own memory and workflows.
 static NAMED_SOURCE: LazyLock<Regex> = LazyLock::new(|| {
-    let names: Vec<&str> = SOURCE_NAMES.iter().map(|(_, names)| *names).collect();
+    let names: Vec<&str> = OWNER_NAMES.iter().map(|(_, names)| *names).collect();
     re(&format!(
         r"\b(?:{}|memory|hafiza\w*|workflow\w*)\b",
         names.join("|")
@@ -596,22 +598,89 @@ static STATED: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// An app, a setting or another notes app as the target: "in Safari"
+/// comes with a verb, "in this app", "Notes.app", "dark mode", "the blue
+/// theme", "a new tab", "Notes'ta".
+static APP_TARGET: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"\b[\w-]+\.app\b|\b(?:this|that|the|my) (?:app|application|uygulama\w*|editor|browser)\b|",
+        r"\b(?:mode|modu\w*|theme|tema\w*|settings?|ayar\w*|new tabs?|sekme\w*)\b"
+    ))
+});
+/// Another notes app named as the place: "Notes.app", "Apple Notes",
+/// "Notes'ta", "the Notes app". Not the vault, even as "in Notes".
+static NOTES_APP: LazyLock<Regex> =
+    LazyLock::new(|| re(r"\b(?:notes\.app|apple notes|notes (?:app|uygulama\w*)|notes'\w+)\b"));
+/// A verb that does work on the computer, in any clause.
+static TASK_VERB: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"\b(?:switch|open|run|use|launch|close|quit|turn (?:on|off)|enable|disable|install|click|",
+        r"download|play|aç|açar mi\w*|açsana|çaliştir\w*|kullan\w*|başlat\w*|kapat\w*|tikla\w*|indir|yükle)\b"
+    ))
+});
+/// "Türkçe kullan", "write in English": the language to answer in, a
+/// preference, so its verb is not a task's.
+static LANGUAGE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"\b(?:ingilizce|türkçe|in english|in turkish)\b[^,;.]*?\b(?:yaz\w*|kullan\w*|write|reply|cevap\w*)",
+    )
+});
+
+/// Whether the words hold a task for the computer: an app or a setting as
+/// the target, a verb that does work, running, files, or opening an app.
+/// Text dictated after a colon is a note's words, not the task.
+fn holds_task(folded: &str) -> bool {
+    let head = folded.split(':').next().unwrap_or_default();
+    let head = LANGUAGE.replace_all(head, " ");
+    APP_TARGET.is_match(&head)
+        || NOTES_APP.is_match(&head)
+        || TASK_VERB.is_match(&head)
+        || RUN.is_match(&head)
+        || FILES.is_match(&head)
+        || OPEN_APP.is_match(&head)
+}
+
 /// Whether a write the rules decided is clearly asked of memory, so the run
 /// path carries it out: a preference stated outright, a new note asked for
 /// by name ("make a note", "yeni bir not oluştur:"), or words that clearly
-/// ask memory. A local save keeps the old "remember …" command, which
-/// already tells a fact from "remember how you did that" (a workflow) and
-/// "remember when …" (talk).
+/// ask memory. Words that also hold a task ("always open links in a new tab
+/// in Safari") are the task's. A local save keeps the old "remember …"
+/// command, which already tells a fact from "remember how you did that" (a
+/// workflow) and "remember when …" (talk).
 pub fn clear_write(text: &str, route: &Route, rule: &str) -> bool {
     let folded = unquote(&fold(text));
     if route.owner == Owner::Local {
         return false;
     }
-    clear(text)
-        || route.owner == Owner::Honcho && rule == "preference" && STATED.is_match(&folded)
-        || route.owner == Owner::Notes
-            && route.kind == Kind::Note
-            && (NOTE_VERB.is_match(&folded) || NEW_NOTE.is_match(&folded))
+    let head = folded.split(':').next().unwrap_or_default();
+    if route.owner == Owner::Notes && NOTES_APP.is_match(head) {
+        // "Make a note in Notes.app": that app's work, not the vault's.
+        return false;
+    }
+    if clear(text) {
+        return true;
+    }
+    !holds_task(&folded)
+        && (route.owner == Owner::Honcho && rule == "preference" && STATED.is_match(&folded)
+            || route.owner == Owner::Notes
+                && route.kind == Kind::Note
+                && (NOTE_VERB.is_match(&folded) || NEW_NOTE.is_match(&folded)))
+}
+
+/// Story 6 typed: a project question that names none, with two or more
+/// projects bound, is asked of memory, so the run path asks which project.
+/// A task that shares a knowledge word ("show me the bundle size", "which
+/// lesson is next in my course") is not a question about a project.
+pub fn asks_which_project(text: &str, route: &Route, ctx: &Context) -> bool {
+    /// A place of the user's own other than the project: "in my course".
+    static OTHER_PLACE: LazyLock<Regex> =
+        LazyLock::new(|| re(r"\b(?:in|on|from|for|of) (?:my|our|your) \w+"));
+    let folded = unquote(&fold(text));
+    route.need == Some(Need::Project)
+        && projects(ctx).count() >= 2
+        && QUESTION.is_match(&folded)
+        && !holds_task(&folded)
+        && !OTHER_PLACE.is_match(&folded)
 }
 
 /// "This project", "bu projede": the words name the project in front of the
@@ -647,14 +716,53 @@ pub fn names_project(said: &str, project: &str) -> bool {
     !project.is_empty() && said.windows(project.len()).any(|w| w == project.as_slice())
 }
 
+/// Whether a project name is the assistant's own ("Sohi, …"), never a
+/// project's, though a bound folder holds its bundle.
+pub fn is_brand(name: &str) -> bool {
+    let name = fold(name.trim());
+    ["sohi", "hover"].contains(&name.as_str()) || name == fold(crate::brand::brand!())
+}
+
+/// The projects in context, the assistant's own name left out.
+fn projects<'c>(ctx: &'c Context) -> impl Iterator<Item = &'c String> {
+    ctx.projects.iter().filter(|p| !is_brand(p))
+}
+
 /// Whether the words name one of the projects in context.
 fn names_a_project(folded: &str, ctx: &Context) -> bool {
-    ctx.projects.iter().any(|p| names_project(folded, p))
+    projects(ctx).any(|p| names_project(folded, p))
+}
+
+/// Whether the words name a project as a project, not as a word: with a
+/// suffix ("örnek-app's", "Proje A'da"), next to "project" or "proje"
+/// ("travel projesinde", "in the travel project"), or a name that says
+/// project itself ("Proje A"). A bare "travel" is a word.
+fn names_a_project_as_one(folded: &str, ctx: &Context) -> bool {
+    projects(ctx).any(|p| {
+        let words: Vec<String> = fold(p)
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(regex::escape)
+            .collect();
+        if words.is_empty() || !names_project(folded, p) {
+            return false;
+        }
+        if words.iter().any(|w| w.starts_with("proje")) {
+            return true;
+        }
+        let name = words.join(r"[^\w]+");
+        re(&format!(
+            r"\b(?:project|proje)\w*\s+{name}\b|\b{name}(?:'\w+|\s+(?:project|proje)\w*)"
+        ))
+        .is_match(folded)
+    })
 }
 
 /// The owner the words name, and the rule that saw it.
 fn named_owner(folded: &str, ctx: &Context) -> Option<(Owner, &'static str)> {
-    let project = names_a_project(folded, ctx);
+    // A bare project name is a word ("when I travel"): it never outranks a
+    // preference or Sohi's own history.
+    let project = names_a_project_as_one(folded, ctx);
     let preference = PREFERENCE.is_match(folded)
         || PERSONAL.is_match(folded)
         || LEANING.is_match(folded) && SELF.is_match(folded);
@@ -804,7 +912,7 @@ pub fn rules(text: &str, ctx: &Context) -> Verdict {
             // context, asks which one first.
             let project_known = names_a_project(&rest, ctx)
                 || THIS_PROJECT.is_match(&rest)
-                || ctx.projects.len() == 1;
+                || projects(ctx).count() == 1;
             if owner == Owner::Knowledge && op == Op::Read && !project_known {
                 route.need = Some(Need::Project);
             }

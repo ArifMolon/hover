@@ -229,6 +229,31 @@ async fn the_eval_holds_with_the_context_production_builds() {
         assert!(row.right && row.by_rule, "production context: row {id}");
     }
 
+    // F-H2: the names Arif's bound folders really have, the assistant's
+    // own name and ordinary words among them.
+    let root = tempfile::tempdir().unwrap();
+    for project in REAL_PROJECTS {
+        let bundle = root.path().join(project).join("docs/knowledge");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("index.md"), "---\ntitle: Index\n---\n").unwrap();
+    }
+    let knowledge = Knowledge::new(Config {
+        folders: vec![root.path().to_owned()],
+        ..Config::default()
+    });
+    knowledge.refresh();
+    let mut real = knowledge.projects();
+    real.sort();
+    println!("real names: {real:?}");
+    let scored = score_in(&eval, &mock, &real).await;
+    let right = scored.iter().filter(|s| s.right).count();
+    println!("real names: {right}/60 right");
+    assert!(right >= 54, "real names: {right}/60 right");
+    for id in [22, 23, 40, 46, 51] {
+        let row = scored.iter().find(|s| s.id == id).unwrap();
+        assert!(row.right && row.by_rule, "real names: row {id}");
+    }
+
     println!("no context:");
     let scored = score_in(&eval, &mock, &[]).await;
     let right = scored.iter().filter(|s| s.right).count();
@@ -3123,6 +3148,7 @@ async fn story_15_typed_is_refused_and_changes_nothing() {
 /// and records every search.
 struct TwoProjects {
     asked: Mutex<Vec<String>>,
+    names: Vec<String>,
 }
 #[async_trait]
 impl MemorySource for TwoProjects {
@@ -3133,7 +3159,7 @@ impl MemorySource for TwoProjects {
         Access::ReadOnly
     }
     fn projects(&self) -> Vec<String> {
-        vec!["örnek-app".into(), "Proje A".into()]
+        self.names.clone()
     }
     async fn recall(&self, query: &str) -> Result<Vec<Hit>> {
         self.asked.lock().unwrap().push(query.to_owned());
@@ -3153,8 +3179,12 @@ impl MemorySource for TwoProjects {
     }
 }
 fn two_projects(rt: &mut Runtime) -> Arc<TwoProjects> {
+    projects_named(rt, &["örnek-app", "Proje A"])
+}
+fn projects_named(rt: &mut Runtime, names: &[&str]) -> Arc<TwoProjects> {
     let source = Arc::new(TwoProjects {
         asked: Default::default(),
+        names: names.iter().map(|n| n.to_string()).collect(),
     });
     rt.sources.add(source.clone()).unwrap();
     source
@@ -3185,8 +3215,12 @@ async fn a_project_question_that_names_none_asks_which_project() {
         let route = &events_named(&events, "memory_route")[0];
         assert_eq!(route["need"], "project", "{said}");
     }
-    // Typed: words that clearly ask memory (the bare question is not one).
+    // Typed: story 6's own words, and words that clearly ask memory.
     for (said, ask) in [
+        (
+            "Hangi servis hangi bundle'a bağlı?",
+            "Hangi proje? örnek-app, Proje A",
+        ),
         (
             "Glossary'de hangi servis hangi bundle'a bağlı?",
             "Hangi proje? örnek-app, Proje A",
@@ -3318,6 +3352,8 @@ async fn a_model_decided_typed_forget_shows_the_card() {
         );
         assert_eq!(calls_for(&calls, "model", said), 0, "{reply}");
         if allow {
+            // F-L4: the answer names what was done, not Decision 2's rewrite.
+            assert_eq!(reply["route"], "memory.forget", "{reply}");
             assert_eq!(honcho.bodies(), ["Çay sever"]);
             assert!(
                 reply["message"]
@@ -3356,5 +3392,161 @@ fn a_note_leaves_its_lead_in_out_of_its_words() {
         };
         assert_eq!((route.owner, route.op), (Owner::Notes, Op::Write), "{said}");
         assert_eq!(route.payload, kept, "{said}");
+    }
+}
+
+// --- Follow-up: the review's findings (CLOSE-fix-review.md) ---
+
+/// F-H1: ordinary tasks that share preference or note words stay tasks on
+/// the run path. Each keeps the route it has on main, and nothing is saved
+/// to Honcho, to the notes or on the device.
+const TASKS_WITH_MEMORY_WORDS: &[&str] = &[
+    "Always open links in a new tab in Safari.",
+    "Bundan sonra testleri çalıştır",
+    "Always use dark mode in this app",
+    "I prefer the blue theme, switch the editor to it.",
+    "Make a note in Notes.app",
+    "Notes'ta yeni bir not oluştur: alışveriş listesi",
+];
+
+#[tokio::test]
+async fn a_task_with_preference_or_note_words_is_not_saved() {
+    use reflexdesk::engine::preview::{preview, Context};
+    for said in TASKS_WITH_MEMORY_WORDS {
+        let route = preview(said, Context::default()).route;
+        assert!(route.starts_with("lane."), "{said}: {route}");
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+        let notes = pad(&mut rt, "notes", Access::Append, false);
+        let reply = rt.run("t1".into(), (*said).into(), Origin::Local).await;
+        if let Ok(reply) = &reply {
+            assert_ne!(reply["saved"], true, "{said}: {reply}");
+            assert!(reply["trace"]["memory"].is_null(), "{said}: {reply}");
+        }
+        assert!(honcho.saved.lock().unwrap().is_empty(), "{said}");
+        assert!(notes.saved.lock().unwrap().is_empty(), "{said}");
+        assert!(local_facts(&rt).is_empty(), "{said}");
+    }
+}
+
+/// Arif's bound folders as they are named: the assistant's own name and
+/// ordinary words among them.
+const REAL_PROJECTS: [&str; 6] = ["sohi", "travel", "teacher", "hover", "örnek-app", "Proje A"];
+
+/// F-H2: a project's name never takes a preference or a local ask. The
+/// assistant's name is never a project; a bare project name is project
+/// knowledge only with a knowledge cue or in a project form.
+#[test]
+fn real_project_names_never_take_a_preference_or_a_local_ask() {
+    let projects: Vec<String> = REAL_PROJECTS.iter().map(|p| p.to_string()).collect();
+    let ctx = Context {
+        projects: &projects,
+        ..Default::default()
+    };
+    for (said, owner, op) in [
+        (
+            "Sohi, bundan sonra bana kısa cevap ver.",
+            Owner::Honcho,
+            Op::Write,
+        ),
+        // The name with a suffix is still Sohi, not a project.
+        (
+            "Sohi'den bundan sonra kısa cevap istiyorum.",
+            Owner::Honcho,
+            Op::Write,
+        ),
+        (
+            "Sohi, remember that I like tables over bullet lists.",
+            Owner::Honcho,
+            Op::Write,
+        ),
+        (
+            "Sohi, what do I prefer for replies?",
+            Owner::Honcho,
+            Op::Read,
+        ),
+        ("What do I prefer when I travel?", Owner::Honcho, Op::Read),
+        (
+            "What did you do in the last session, Sohi?",
+            Owner::Local,
+            Op::Read,
+        ),
+        (
+            "Remember that my favourite hobby is travel.",
+            Owner::Honcho,
+            Op::Write,
+        ),
+        (
+            "Travel projesinde hangi kararlar var?",
+            Owner::Knowledge,
+            Op::Read,
+        ),
+        (
+            "Which services are in the travel project?",
+            Owner::Knowledge,
+            Op::Read,
+        ),
+        ("Proje A'da ne var?", Owner::Knowledge, Op::Read),
+        (
+            "What do we know about örnek-app's deploy?",
+            Owner::Knowledge,
+            Op::Read,
+        ),
+    ] {
+        match rules(said, &ctx) {
+            Verdict::Memory(route, _) => {
+                assert_eq!((route.owner, route.op), (owner, op), "{said}")
+            }
+            Verdict::Unsure => panic!("{said}: unsure"),
+            Verdict::NotMemory => panic!("{said}: not memory"),
+        }
+    }
+}
+
+/// F-H2 on the typed path, with the real names bound: "Sohi, …" is still a
+/// preference saved to Honcho, not a project rule refused.
+#[tokio::test]
+async fn addressing_sohi_by_name_still_saves_a_preference() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    projects_named(&mut rt, &REAL_PROJECTS);
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    let said = "Sohi, bundan sonra bana kısa cevap ver.";
+    let reply = rt
+        .run("h1".into(), said.into(), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(reply["saved"], true, "{reply}");
+    assert_eq!(honcho.saved.lock().unwrap().len(), 1);
+    // Which project: the bound ones, never the assistant's own name.
+    let said = "Hangi servis hangi bundle'a bağlı?";
+    let reply = rt
+        .run("h2".into(), said.into(), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply["message"], "Hangi proje? travel, teacher, örnek-app, Proje A",
+        "{reply}"
+    );
+}
+
+/// F-M1: with two projects bound, a typed task that only shares a
+/// knowledge word stays a task and reads nothing.
+#[tokio::test]
+async fn a_typed_task_with_a_knowledge_word_asks_no_project() {
+    for said in [
+        "Show me the bundle size of the web app.",
+        "Which lesson is next in my course?",
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let knowledge = two_projects(&mut rt);
+        let reply = rt.run("w1".into(), said.into(), Origin::Local).await;
+        if let Ok(reply) = &reply {
+            assert!(
+                !reply["route"].as_str().unwrap_or("").starts_with("memory."),
+                "{said}: {reply}"
+            );
+            assert!(reply["trace"]["memory"].is_null(), "{said}: {reply}");
+        }
+        assert!(knowledge.asked.lock().unwrap().is_empty(), "{said}");
     }
 }
