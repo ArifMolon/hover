@@ -1763,6 +1763,10 @@ fn startup(app: &AppHandle) -> Result<()> {
         Arc::new(move |kind, payload| display_event(&h, kind, payload)),
     )?);
     rt.attach_catalog(app.clone());
+    // MCP servers may take seconds to answer. The interface renders
+    // without their tools and gets them in a settings update.
+    let warm = rt.clone();
+    crate::sources::warm_up(move || warm.event("settings", warm.snapshot()));
     let voice = Voice::default();
     let mut hotkey = String::new();
     // Option+Space is free on a stock Mac. On Windows Alt+Space is the system
