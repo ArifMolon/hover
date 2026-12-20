@@ -282,7 +282,7 @@ mod tests {
             ..Default::default()
         };
         let list = published();
-        assert_eq!(list.len(), ALL.len());
+        assert_eq!(list.len(), choices().count());
         for entry in list {
             let v: Vessel = serde_json::from_value(entry["id"].clone()).unwrap();
             let provider = of(v);
