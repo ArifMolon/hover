@@ -10,7 +10,7 @@
 - [x] 03 HTTP MCP source with OAuth (e8b72c0, bde7529; two review rounds; live sign-in waits on a1, a2)
 - [ ] 04 typed chat uses read-only source tools (blocked by 03; coordinate with sohi-orchestration)
 - [ ] 05 Kommo work with a card per change (blocked by 02)
-- [ ] 06 WhatsApp modes A and B (blocked by 02)
+- [x] 06 WhatsApp modes A and B (83bc9d3; two review rounds; live checks wait on Arif)
 - [ ] 07 WhatsApp mode C list grant + daily cap (blocked by 06)
 - [x] 08 Semroi admin v1 (local repo /Users/mimr/Projects/Repos/semroi-admin, reviewed, 21 tests; remote + deploy wait on Arif): Worker in Arif's Cloudflare account, new private repo semroi-admin, admin.semroi.com (a3 A; repo creation and deploy need Arif's go at build time)
 - [ ] 09 panel consultant MCP grant: owned by the Lead Journey session (a4 B); not built here
