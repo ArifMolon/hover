@@ -21,6 +21,9 @@ sources:
   - id: mcp-http-rs
     resource: ../../../src-rust/src/sources/mcp_http.rs
     title: Remote MCP (Streamable HTTP + OAuth) tool-source adapter
+  - id: engine-rs
+    resource: ../../../src-rust/src/engine.rs
+    title: Typed answer lane and its read-only source call
   - id: shell-rs
     resource: ../../../src-rust/src/shell.rs
     title: Tenant source wiring and the tenant_sign_in control
@@ -30,7 +33,9 @@ Built-in tools live in the static `CATALOGUE` in `src-rust/src/tools.rs`.[^tools
 
 # Runtime Tool Sources
 
-Outside applications add runtime tools through the `Source` trait in `src-rust/src/sources.rs`.[^sources-rs] Only native voice sessions (**Gemini Live** and **Fish Realtime**) see source tools; Duplex, the Fish agent, and the MCP server expose only the static catalogue.[^sources-rs]
+Outside applications add runtime tools through the `Source` trait in `src-rust/src/sources.rs`.[^sources-rs] Native voice sessions (**Gemini Live** and **Fish Realtime**) see every source tool. Typed chat sees only the read-only ones (`Sources::read_only_tools`): in the answer lane the model may pick one, `Sources::call` runs it with the same checks, and its cleaned result is evidence for the answer. One call per request; a tool the model names that was not offered (exact name, case included) is not run, and a write never runs from typed chat (the run holds the lock a review card needs). With no read-only tools the answer lane asks the model exactly as before. The tools come from `sources::ready()`, so a typed request never waits for discovery; a source not found yet is not offered that time. When the read does not work, the answer is still asked, its prompt says "<tool> could not be read; do not state any lead or panel data.", and a fixed note goes under the answer: "Sign in to <source> again from the tenant row in settings." for an expired sign-in (`sign_in: true`); "Could not read <tool>: <why>." for a failed call, where <why> is one of the registry's own check refusals ("Unsupported tool option", "Private input blocked", ...), "it refused" (an error result), "it did not answer" (any other error: transport, I/O, process) or "not sure it answered. It was not asked again" (`done: "unknown"`); "I could not check <source> just now." when the model's pick is unusable. Text a source, its transport or its process made never reaches the reply, a prompt or the log. A result counts as a failure only in the adapters' marker shape (an object of `error`/`sign_in`/`done`/`declined`/`message`/`untrusted` with a message), so a data field named `done` stays data.[^engine-rs]
+
+Typed source calls are not behind the tenant's `patient_text` gate. That gate withholds WhatsApp Web and Kommo chat panes, and Kommo is never a source. The panel's own MCP rule (spec story 19) keeps patient names and message text out of its tool answers, so gating would only remove the panel tools while `patient_text` is off, which is the pilot default.[^engine-rs] Duplex, the Fish agent, and the MCP server expose only the static catalogue.[^sources-rs]
 
 The registry enforces:[^sources-rs]
 
@@ -51,8 +56,9 @@ The registry is local sources (Orca, `mcp-servers.json`) found once, plus the te
 - **MCP client** (`src-rust/src/sources/mcp_client.rs`): reads `mcp-servers.json` from the app data folder (Claude Desktop / Claude Code format) and exposes each stdio server as a source with `<server>_<tool>` names. Each server runs on its own thread with no shell and only its configured env plus `PATH` and `HOME` (no app keys leak). Lost calls are never retried and nothing returned, sent, or set in env is logged.[^mcp-client-rs]
 
 [^tools-rs]: src-rust/src/tools.rs — `CATALOGUE` module documentation and caller-permission invariant.
-[^sources-rs]: src-rust/src/sources.rs — `Source`, `SourceTool`, `Approve`, `Sources`, redaction/guard/cap rules, and voice-only visibility.
+[^sources-rs]: src-rust/src/sources.rs — `Source`, `SourceTool`, `Approve`, `Sources`, redaction/guard/cap rules, `read_only_tools`, and who sees source tools.
 [^orca-rs]: src-rust/src/sources/orca.rs — Orca CLI adapter scope, timeouts, and single-shot write behavior.
 [^mcp-client-rs]: src-rust/src/sources/mcp_client.rs — `mcp-servers.json` stdio server isolation, threading, and no-retry semantics.
 [^mcp-http-rs]: src-rust/src/sources/mcp_http.rs — `HttpMcp`, `AuthStatus`, `Vault`, OAuth discovery/registration/PKCE/loopback, 401 and lost-call rules; tests in src-rust/tests/mcp_http.rs.
+[^engine-rs]: src-rust/src/engine.rs — `Run::source_evidence` in the answer lane, offer text `workflow::source_tool_offer`; tests in src-rust/tests/typed_sources.rs.
 [^shell-rs]: src-rust/src/shell.rs — `publish_remote`, `tenant_status`, and the `tenant_sign_in` control.
