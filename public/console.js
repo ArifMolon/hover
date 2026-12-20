@@ -42,6 +42,15 @@ const phases = {
   unverified: 'warning-circle',
 }
 
+// A memory hit's id is a number in the local store and a "<source>:<id>"
+// string elsewhere; it rides in the forget button's class, JSON-encoded.
+// A hit from a read-only source gets no forget button.
+export const memoryRow = (m, when = String) =>
+  `<div class="result-row"><div><p>${safe(m.body)}</p><small>${safe(when(m.at))}</small></div>${
+    m.read_only ? '' : button('forget', 'trash', 'Forget this note', 'forget-' + encodeURIComponent(JSON.stringify(m.id)))
+  }</div>`
+export const forgetId = (cls) => JSON.parse(decodeURIComponent(cls.slice('forget-'.length)))
+
 export function consoleUI(ctx) {
   const { send, notify, protect, current, save } = ctx
   const config = connections(ctx)
@@ -521,12 +530,7 @@ export function consoleUI(ctx) {
     const { matches } = await send('memory', { save: false, query: $('#find-note').value.trim() })
     if (id !== queryId) return
     $('#saved').innerHTML = matches.length
-      ? matches
-          .map(
-            (m) =>
-              `<div class="result-row"><div><p>${safe(m.body)}</p><small>${safe(formatWhen(m.at))}</small></div>${button('forget', 'trash', 'Forget this note', 'forget-' + Number(m.id))}</div>`,
-          )
-          .join('')
+      ? matches.map((m) => memoryRow(m, formatWhen)).join('')
       : $('#find-note').value.trim()
         ? empty('stack', 'No matching notes', 'Try a different word or phrase.')
         : empty('stack', 'Keep a detail handy', 'Save a preference or a fact to find it here later.')
@@ -691,8 +695,7 @@ export function consoleUI(ctx) {
       ) {
         const cls = [...b.classList].find((c) => c.startsWith('forget-'))
         if (!cls) return
-        const id = Number(cls.slice(7))
-        await send('forget', { id })
+        await send('forget', { id: forgetId(cls) })
         await find()
       }
       if (

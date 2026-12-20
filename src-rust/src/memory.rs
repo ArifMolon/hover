@@ -1,13 +1,18 @@
 //! The memory source seam: recall asks every source, a write goes to one.
-use crate::{engine::Runtime, guard, guard::Redactor, settings::Keys};
+use crate::{engine::Runtime, guard, guard::Redactor, settings, settings::Keys};
 use anyhow::{bail, ensure, Context, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
+pub mod bound;
 mod local;
+pub mod okf;
 pub(crate) use local::Local;
+
+/// Every source the recall tool can name. Only those that are on answer.
+pub const SOURCE_NAMES: &[&str] = &[local::NAME, okf::NAME];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
@@ -23,14 +28,26 @@ pub struct Hit {
     pub body: String,
     pub at: String,
     pub score: f64,
+    /// Set by the seam on a hit from a read-only source; never on local ones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
+
+/// How long recall waits for one outside source.
+const SOURCE_LIMIT: Duration = Duration::from_secs(2);
+/// Characters kept of an outside hit's body.
+const BODY_CHARS: usize = 1200;
+/// Characters an outside source's own id may have.
+const ID_CHARS: usize = 200;
 
 /// `save` and `forget` are only called on a `ReadWrite` source.
 #[async_trait]
 pub trait MemorySource: Send + Sync {
     fn name(&self) -> &str;
     fn access(&self) -> Access;
-    /// Best match first. An empty query lists the latest facts.
+    /// Best match first. An empty query lists the latest facts. The seam's
+    /// time limit only cuts a recall that yields: file or network I/O must be
+    /// asynchronous or run in `spawn_blocking`.
     async fn recall(&self, query: &str) -> Result<Vec<Hit>>;
     /// Returns the new fact's id.
     async fn save(&self, text: &str) -> Result<Value>;
@@ -40,8 +57,9 @@ pub trait MemorySource: Send + Sync {
 
 /// The sources that are on besides the local store, which is always read.
 ///
-/// A customer package or admin setting will pick them where `Runtime::new`
-/// builds this; until then `default` is the local store alone.
+/// `Runtime::new` builds this with `for_dir`: the app's data folder adds
+/// project knowledge, any other folder nothing. A customer package or admin
+/// setting will pick the sources there later.
 #[derive(Default)]
 pub struct Sources {
     outside: Vec<Arc<dyn MemorySource>>,
@@ -50,6 +68,21 @@ pub struct Sources {
 }
 
 impl Sources {
+    /// The app's own data folder reads project knowledge under the folders
+    /// bound in its `memory-sources.json`. Any other folder (a test's) binds
+    /// none, and an isolated profile has no default folders.
+    pub(crate) fn for_dir(dir: &Path) -> Self {
+        let mut sources = Self::default();
+        if dir == settings::data_dir() {
+            if let Some(home) = dirs::home_dir() {
+                let defaults = settings::isolated_dir().is_none();
+                let config = bound::Config::load(dir, &home, defaults);
+                sources.outside.push(Arc::new(okf::Knowledge::new(config)));
+            }
+        }
+        sources
+    }
+
     pub fn add(&mut self, source: Arc<dyn MemorySource>) -> Result<()> {
         let name = source.name();
         ensure!(
@@ -78,32 +111,55 @@ impl Sources {
         match self.write {
             Some(index) => {
                 let source = &self.outside[index];
-                Ok(qualify(source.name(), &source.save(text).await?))
+                qualify(source.name(), &source.save(text).await?)
+                    .context("The memory source returned an unusable id")
             }
             None => local.save(text).await,
         }
     }
 
-    /// A source that fails or returns guarded text is left out, so it cannot
-    /// take the local store's answer down with it.
+    /// Asks the named source, or every source when `only` is `None`. An
+    /// outside source that fails, takes longer than `SOURCE_LIMIT` or returns
+    /// guarded text is left out, so it cannot take the local answer down.
     pub(crate) async fn recall(
         &self,
         local: &Local<'_>,
         redactor: &Redactor,
         query: &str,
+        only: Option<&str>,
     ) -> Result<Vec<Hit>> {
-        let outside = futures_util::future::join_all(self.outside.iter().map(|source| async {
-            let mut hits = source.recall(query).await.unwrap_or_default();
-            hits.retain_mut(|hit| {
-                hit.id = qualify(source.name(), &hit.id);
-                let id = hit.id.as_str().unwrap_or_default();
-                [id, &hit.body, &hit.at]
-                    .iter()
-                    .all(|text| !redactor.secret(text) && !guard::injected(text))
-            });
-            hits
+        let asked: Vec<&Arc<dyn MemorySource>> = match only {
+            None => self.outside.iter().collect(),
+            Some(local::NAME) => vec![],
+            Some(name) => {
+                let index = self.find(name).context("This memory source is not on")?;
+                vec![&self.outside[index]]
+            }
+        };
+        let own = async {
+            match only {
+                None | Some(local::NAME) => local.recall(query).await,
+                Some(_) => Ok(vec![]),
+            }
+        };
+        let outside = futures_util::future::join_all(asked.into_iter().map(|source| async {
+            let hits = tokio::time::timeout(SOURCE_LIMIT, source.recall(query)).await;
+            let read_only = source.access() == Access::ReadOnly;
+            let hits = hits.ok().and_then(Result::ok).unwrap_or_default();
+            hits.into_iter()
+                .filter_map(|mut hit| {
+                    hit.id = qualify(source.name(), &hit.id)?;
+                    let id = hit.id.as_str().unwrap_or_default();
+                    let clean = [id, &hit.body, &hit.at]
+                        .iter()
+                        .all(|text| !redactor.secret(text) && !guard::injected(text));
+                    hit.body = cut(&hit.body, BODY_CHARS);
+                    hit.read_only = read_only;
+                    clean.then_some(hit)
+                })
+                .collect::<Vec<_>>()
         }));
-        let (own, outside) = futures_util::future::join(local.recall(query), outside).await;
+        let (own, outside) = futures_util::future::join(own, outside).await;
         let mut lists = vec![own?];
         lists.extend(outside);
         Ok(interleave(lists))
@@ -137,11 +193,25 @@ fn writable(source: &dyn MemorySource) -> Result<()> {
     Ok(())
 }
 
-/// Ids from outside sources carry the source's name, so `forget` can find it.
-fn qualify(source: &str, id: &Value) -> Value {
-    // A string without its JSON quotes; anything else as written.
-    let own = id.as_str().map_or_else(|| id.to_string(), str::to_owned);
-    format!("{source}:{own}").into()
+/// Ids from outside sources carry the source's name, so `forget` can find
+/// it. An id that is not a short run of plain characters is refused.
+fn qualify(source: &str, id: &Value) -> Option<Value> {
+    let own = match id {
+        Value::String(id) => id.clone(),
+        Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
+        _ => return None,
+    };
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._/-".contains(c);
+    let fits = (1..=ID_CHARS).contains(&own.len()) && own.chars().all(plain);
+    fits.then(|| format!("{source}:{own}").into())
+}
+
+/// The first `chars` characters, with `…` when something was cut.
+pub(crate) fn cut(text: &str, chars: usize) -> String {
+    match text.char_indices().nth(chars) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
 }
 
 /// Every source's best hit, then every source's second, and so on. Of two
@@ -173,5 +243,14 @@ impl Runtime {
         let keys = self.secrets();
         let local = self.local_memory(&keys, false);
         self.sources.forget(&local, id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_folder_other_than_the_data_folder_binds_no_outside_source() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(super::Sources::for_dir(dir.path()).outside.is_empty());
     }
 }

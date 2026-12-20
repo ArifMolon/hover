@@ -316,14 +316,17 @@ pub const CATALOGUE: &[Tool] = &[
         irreversible: false,
         voice: Some(Voice {
             reach: Reach::Voice,
-            description: "Find a fact the user explicitly asks to recall from local memory.",
-            params: &[need("query", Kind::Request)],
+            description: "Find a saved fact the user asks to recall, or look something up in the user's projects. Sources: local holds facts saved with save_memory on this device; knowledge holds the decisions, conventions and status written in the user's project knowledge bundles. Set source when the question clearly belongs to one; leave it out to search every source.",
+            params: &[
+                need("query", Kind::Request),
+                may("source", Kind::Choice(crate::memory::SOURCE_NAMES)),
+            ],
             run: recall,
             summary: Summary::Spoken,
             listed: Some(Listing { rank: 4, clause: "to find a saved fact" }),
             realtime: Realtime {
                 name: Some("look_up_saved_fact"),
-                description: Some("Only for a question about a PREVIOUSLY saved fact, without a new value. Query with the relevant keywords."),
+                description: Some("Only for a question about a PREVIOUSLY saved fact, without a new value, or about the user's projects (source knowledge). Query with the relevant keywords."),
                 field: None,
                 listed: Some(Listing { rank: 3, clause: "to find saved facts" }),
             },
@@ -934,7 +937,7 @@ fn save<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
     Box::pin(rt.memory(true, r.input))
 }
 fn recall<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
-    Box::pin(rt.memory(false, r.input))
+    Box::pin(async move { rt.recall_memory(r.input, r.args["source"].as_str()).await })
 }
 fn inspect<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
     Box::pin(rt.inspect_in_chat(r.input, r.chat))
