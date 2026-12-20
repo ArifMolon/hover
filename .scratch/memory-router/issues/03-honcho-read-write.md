@@ -6,7 +6,7 @@
 
 **Owner:** agent
 
-**Status:** ready-for-agent
+**Status:** done (eae8fe9)
 
 Spec stories: 7, 8. Decision quote (AMB row 6): "Honcho write as a preference for all projects; with \"bu projede\" the router treats it as a project convention (OKF, refuse and say where)."
 

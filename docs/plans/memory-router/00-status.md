@@ -6,7 +6,7 @@
 ## Slices
 - [x] 01 tracer bullet: reads go through the router, eval runs
 - [x] 02 writes to owner with local fallback (blocked by 01)
-- [ ] 03 Honcho read-write (blocked by 02)
+- [x] 03 Honcho read-write (blocked by 02)
 - [x] 04 Obsidian new notes in Sohi folder (blocked by 02)
 - [ ] 05 classifier chain (blocked by 01)
 - [x] 06 rules full coverage, thresholds (blocked by 01)

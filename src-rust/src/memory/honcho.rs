@@ -1,10 +1,11 @@
-//! Honcho: what the user's other assistants learned about the user, read
-//! from a Honcho server. Read only: writes stay in the local store until a
-//! memory router decides where they go. The peer card also gives a short
-//! profile that the instructions carry, fetched in the background.
+//! Honcho: what the user's other assistants learned about the user, kept on
+//! a Honcho server as conclusions the configured peer holds about itself.
+//! A stated preference is saved here and a conclusion can be forgotten by
+//! id. The peer card also gives a short profile that the instructions
+//! carry, fetched in the background.
 use super::{bound, Access, Hit, MemorySource};
 use crate::{guard, guard::Redactor, settings};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,6 +19,11 @@ pub const NAME: &str = "honcho";
 const MAX_HITS: usize = 5;
 /// One recall's HTTP call, under the seam's own limit.
 const RECALL_LIMIT: Duration = Duration::from_millis(1500);
+/// One save's POST. With `CHECK_LIMIT` it stays under the seam's limit, so
+/// the check runs before the seam gives up and keeps the fact locally.
+const SAVE_LIMIT: Duration = Duration::from_millis(1000);
+/// The one query that looks for a timed-out save.
+const CHECK_LIMIT: Duration = Duration::from_millis(700);
 /// One peer card fetch; nothing waits for it.
 const CARD_LIMIT: Duration = Duration::from_secs(5);
 /// How often the profile is fetched again.
@@ -81,22 +87,26 @@ impl Honcho {
         Ok(card.peer_card.unwrap_or_default())
     }
 
-    /// Semantic search of what Honcho concluded about the peer.
-    async fn query(&self, query: &str) -> Result<Vec<Hit>> {
+    /// Semantic search of what Honcho concluded about the peer; `limit`
+    /// replaces the client's own when given.
+    async fn conclusions(&self, query: &str, limit: Option<Duration>) -> Result<Vec<Conclusion>> {
         let peer = &self.config.peer;
-        let found: Vec<Conclusion> = self
+        let mut request = self
             .http
             .post(self.url(&["conclusions", "query"])?)
             .json(&json!({
                 "query": query,
                 "top_k": MAX_HITS,
                 "filters": {"observer": peer, "observed": peer},
-            }))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+            }));
+        if let Some(limit) = limit {
+            request = request.timeout(limit);
+        }
+        Ok(request.send().await?.error_for_status()?.json().await?)
+    }
+
+    async fn query(&self, query: &str) -> Result<Vec<Hit>> {
+        let found = self.conclusions(query, None).await?;
         Ok(found
             .into_iter()
             .take(MAX_HITS)
@@ -110,6 +120,37 @@ impl Honcho {
             })
             .collect())
     }
+
+    /// Posts one conclusion the peer holds about itself.
+    async fn post(&self, text: &str) -> Result<Value> {
+        let peer = &self.config.peer;
+        let made: Vec<Conclusion> = self
+            .http
+            .post(self.url(&["conclusions"])?)
+            .timeout(SAVE_LIMIT)
+            .json(&json!({"conclusions": [
+                {"content": text, "observer_id": peer, "observed_id": peer}
+            ]}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let made = made
+            .into_iter()
+            .next()
+            .context("Honcho made no conclusion")?;
+        Ok(made.id)
+    }
+
+    /// The id of a conclusion with exactly `text`, if one check finds it.
+    async fn landed(&self, text: &str) -> Option<Value> {
+        let found = self.conclusions(text, Some(CHECK_LIMIT)).await.ok()?;
+        found
+            .into_iter()
+            .find(|c| c.content.trim() == text)
+            .map(|c| c.id)
+    }
 }
 
 #[async_trait]
@@ -118,25 +159,50 @@ impl MemorySource for Honcho {
         NAME
     }
     fn access(&self) -> Access {
-        Access::ReadOnly
+        Access::ReadWrite
     }
     /// An empty query lists nothing. A server that is down, slow or answers
-    /// badly gives no hits and one log line, never an error.
+    /// badly is an error; the seam turns it into no hits for a plain recall.
     async fn recall(&self, query: &str) -> Result<Vec<Hit>> {
         if query.trim().is_empty() {
             return Ok(vec![]);
         }
-        Ok(self.query(query).await.unwrap_or_else(|e| {
-            eprintln!("Honcho recall failed: {e}");
-            vec![]
-        }))
+        self.query(query).await
     }
-    async fn save(&self, _: &str) -> Result<Value> {
-        bail!("Honcho memory is read-only")
+    /// A conclusion the configured peer holds about itself. A POST that
+    /// times out may still land, so one query looks for it before the error
+    /// sends the fact elsewhere.
+    async fn save(&self, text: &str) -> Result<Value> {
+        let text = text.trim();
+        ensure!(!text.is_empty(), "Nothing to save");
+        match self.post(text).await {
+            Err(e) if timed_out(&e) => match self.landed(text).await {
+                Some(id) => Ok(id),
+                None => bail!("Honcho did not answer in time; it may still keep this"),
+            },
+            saved => saved,
+        }
     }
-    async fn forget(&self, _: &Value) -> Result<bool> {
-        bail!("Honcho memory is read-only")
+    /// Deletes the conclusion; `false` when Honcho has none with that id.
+    async fn forget(&self, id: &Value) -> Result<bool> {
+        let id = id.as_str().context("Honcho ids are text")?;
+        let answer = self
+            .http
+            .delete(self.url(&["conclusions", id])?)
+            .send()
+            .await?;
+        if answer.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        answer.error_for_status()?;
+        Ok(true)
     }
+}
+
+fn timed_out(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<reqwest::Error>()
+        .is_some_and(reqwest::Error::is_timeout)
 }
 
 /// The user's profile from the peer card, ready for the instructions.
@@ -243,8 +309,8 @@ fn summarize(card: &[String], redactor: &Redactor) -> Option<String> {
     clean.then_some(summary)
 }
 
-/// A local HTTP server that answers every request with one JSON body after
-/// a delay, and keeps each request's first line and body.
+/// A local HTTP server that answers each request with a JSON body after a
+/// delay, and keeps each request's first line and body.
 #[cfg(test)]
 pub(crate) mod fake {
     use std::sync::{Arc, Mutex};
@@ -256,7 +322,35 @@ pub(crate) mod fake {
         pub requests: Arc<Mutex<Vec<(String, String)>>>,
     }
 
+    /// One answer: given to a request whose first line contains `matches`.
+    #[derive(Clone, Copy)]
+    pub(crate) struct Answer {
+        pub matches: &'static str,
+        pub status: u16,
+        pub reply: &'static str,
+        pub delay: Duration,
+    }
+
+    /// Answers every request with `200` and `reply`.
     pub(crate) async fn serve(reply: &'static str, delay: Duration) -> Server {
+        serve_status(200, reply, delay).await
+    }
+
+    /// Answers every request with `status` and `reply`.
+    pub(crate) async fn serve_status(status: u16, reply: &'static str, delay: Duration) -> Server {
+        serve_each(vec![Answer {
+            matches: "",
+            status,
+            reply,
+            delay,
+        }])
+        .await
+    }
+
+    /// Answers each request with the first answer that matches it, and a
+    /// request no answer matches with `404`. A request is kept as soon as
+    /// it is read, before its answer's delay.
+    pub(crate) async fn serve_each(answers: Vec<Answer>) -> Server {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
@@ -264,15 +358,28 @@ pub(crate) mod fake {
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let seen = seen.clone();
+                let answers = answers.clone();
                 tokio::spawn(async move {
                     let Some(request) = read(&mut socket).await else {
                         return;
                     };
+                    let answer = answers
+                        .iter()
+                        .find(|a| request.0.contains(a.matches))
+                        .copied()
+                        .unwrap_or(Answer {
+                            matches: "",
+                            status: 404,
+                            reply: r#"{"detail":"Not Found"}"#,
+                            delay: Duration::ZERO,
+                        });
                     seen.lock().unwrap().push(request);
-                    tokio::time::sleep(delay).await;
+                    tokio::time::sleep(answer.delay).await;
                     let answer = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
-                        reply.len()
+                        "HTTP/1.1 {} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        answer.status,
+                        answer.reply.len(),
+                        answer.reply
                     );
                     let _ = socket.write_all(answer.as_bytes()).await;
                 });
@@ -325,6 +432,12 @@ mod tests {
         {"id":"c_6","content":"six","observer_id":"p","observed_id":"p","created_at":"2026-12-06T10:00:00Z"}
     ]"#;
 
+    /// The url of a port nothing listens on.
+    fn down() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
+
     fn config(url: &str) -> bound::Honcho {
         bound::Honcho {
             url: url.into(),
@@ -362,7 +475,7 @@ mod tests {
         let server = fake::serve(SIX, Duration::from_secs(5)).await;
         let honcho = Honcho::with_limit(config(&server.url), Duration::from_millis(200));
         let start = Instant::now();
-        assert!(honcho.recall("tea").await.unwrap().is_empty());
+        assert!(honcho.recall("tea").await.is_err());
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "{:?}",
@@ -370,29 +483,206 @@ mod tests {
         );
     }
 
+    /// The seam turns the error into no hits for a plain recall
+    /// (`tests/memory.rs`, `a_honcho_that_is_down_leaves_the_local_answer`).
     #[tokio::test]
-    async fn a_server_that_is_down_or_answers_badly_gives_no_hits() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let down = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
-        let honcho = Honcho::new(config(&down));
-        assert!(honcho.recall("tea").await.unwrap().is_empty());
+    async fn a_server_that_is_down_or_answers_badly_is_an_error() {
+        let honcho = Honcho::new(config(&down()));
+        assert!(honcho.recall("tea").await.is_err());
         let server = fake::serve(r#"{"detail":"no"}"#, Duration::ZERO).await;
         let honcho = Honcho::new(config(&server.url));
-        assert!(honcho.recall("tea").await.unwrap().is_empty());
+        assert!(honcho.recall("tea").await.is_err());
+        let server = fake::serve_status(500, SIX, Duration::ZERO).await;
+        let honcho = Honcho::new(config(&server.url));
+        assert!(honcho.recall("tea").await.is_err());
     }
 
     #[tokio::test]
-    async fn an_empty_query_asks_nothing_and_writes_are_refused() {
+    async fn an_empty_query_or_save_asks_nothing() {
         let server = fake::serve(SIX, Duration::ZERO).await;
         let honcho = Honcho::new(config(&server.url));
         assert!(honcho.recall("  ").await.unwrap().is_empty());
+        assert!(honcho.save(" \n ").await.is_err());
         assert!(server.requests.lock().unwrap().is_empty());
-        let saved = honcho.save("likes tea").await.unwrap_err();
-        assert_eq!(saved.to_string(), "Honcho memory is read-only");
-        let forgot = honcho.forget(&json!("c_1")).await.unwrap_err();
-        assert_eq!(forgot.to_string(), "Honcho memory is read-only");
-        assert!(server.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_write_is_an_error() {
+        let server = fake::serve_status(500, CREATED, Duration::ZERO).await;
+        let honcho = Honcho::new(config(&server.url));
+        assert!(honcho.save("likes tea").await.is_err());
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
+        let none = fake::serve_status(201, "[]", Duration::ZERO).await;
+        assert!(Honcho::new(config(&none.url))
+            .save("likes tea")
+            .await
+            .is_err());
+        assert!(Honcho::new(config(&down()))
+            .save("likes tea")
+            .await
+            .is_err());
+    }
+
+    const CREATED: &str = r#"[
+        {"id":"c_new","content":"Bana kısa cevap ver.","observer_id":"ayse","observed_id":"ayse","created_at":"2026-12-20T10:00:00Z"}
+    ]"#;
+
+    #[tokio::test]
+    async fn save_posts_for_the_peer() {
+        let server = fake::serve_status(201, CREATED, Duration::ZERO).await;
+        let honcho = Honcho::new(config(&format!("{}/base", server.url)));
+        assert_eq!(honcho.access(), Access::ReadWrite);
+        let id = honcho.save("Bana kısa cevap ver.").await.unwrap();
+        assert_eq!(id, json!("c_new"));
+        let requests = server.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].0,
+            "POST /base/v3/workspaces/my%20space/conclusions HTTP/1.1"
+        );
+        let body: Value = serde_json::from_str(&requests[0].1).unwrap();
+        assert_eq!(
+            body,
+            json!({"conclusions":[{"content":"Bana kısa cevap ver.",
+                   "observer_id":"ayse","observed_id":"ayse"}]})
+        );
+    }
+
+    #[tokio::test]
+    async fn forget_deletes_by_id() {
+        let server = fake::serve_status(204, "", Duration::ZERO).await;
+        let honcho = Honcho::new(config(&server.url));
+        assert!(honcho.forget(&json!("c_1-A")).await.unwrap());
+        assert_eq!(
+            server.requests.lock().unwrap()[0].0,
+            "DELETE /v3/workspaces/my%20space/conclusions/c_1-A HTTP/1.1"
+        );
+        let gone = fake::serve_status(404, r#"{"detail":"no"}"#, Duration::ZERO).await;
+        assert!(!Honcho::new(config(&gone.url))
+            .forget(&json!("c_1"))
+            .await
+            .unwrap());
+        let broken = fake::serve_status(500, "", Duration::ZERO).await;
+        assert!(Honcho::new(config(&broken.url))
+            .forget(&json!("c_1"))
+            .await
+            .is_err());
+        assert!(Honcho::new(config(&down()))
+            .forget(&json!("c_1"))
+            .await
+            .is_err());
+        assert!(honcho.forget(&json!(7)).await.is_err());
+    }
+
+    /// A POST that lands but answers after the save's limit.
+    fn slow_post(found: &'static str) -> Vec<fake::Answer> {
+        vec![
+            fake::Answer {
+                matches: "/conclusions HTTP",
+                status: 201,
+                reply: CREATED,
+                delay: Duration::from_secs(5),
+            },
+            fake::Answer {
+                matches: "/conclusions/query HTTP",
+                status: 200,
+                reply: found,
+                delay: Duration::ZERO,
+            },
+        ]
+    }
+
+    fn posts(server: &fake::Server) -> Vec<String> {
+        let requests = server.requests.lock().unwrap();
+        requests.iter().map(|(line, _)| line.clone()).collect()
+    }
+
+    /// R02 review L1: a save that times out but landed is found by one
+    /// check, so it is not kept a second time on the device.
+    #[tokio::test]
+    async fn a_timed_out_save_that_landed_is_found_once() {
+        let found = r#"[
+            {"id":"c_old","content":"Prefers tea","observer_id":"ayse","observed_id":"ayse"},
+            {"id":"c_new","content":" Bana kısa cevap ver. ","observer_id":"ayse","observed_id":"ayse"}
+        ]"#;
+        let server = fake::serve_each(slow_post(found)).await;
+        let honcho = Honcho::new(config(&server.url));
+        let start = Instant::now();
+        let id = honcho.save("Bana kısa cevap ver.").await.unwrap();
+        assert!(
+            start.elapsed() < super::super::SOURCE_LIMIT,
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(id, json!("c_new"));
+        assert_eq!(
+            posts(&server),
+            [
+                "POST /v3/workspaces/my%20space/conclusions HTTP/1.1",
+                "POST /v3/workspaces/my%20space/conclusions/query HTTP/1.1"
+            ]
+        );
+        let check: Value = serde_json::from_str(&server.requests.lock().unwrap()[1].1).unwrap();
+        assert_eq!(check["query"], "Bana kısa cevap ver.");
+        assert_eq!(
+            check["filters"],
+            json!({"observer":"ayse","observed":"ayse"})
+        );
+    }
+
+    /// Not found by the check: an error that says Honcho may still keep it,
+    /// inside the seam's limit, and never a second POST.
+    #[tokio::test]
+    async fn a_timed_out_save_not_found_says_honcho_may_keep_it() {
+        assert!(SAVE_LIMIT + CHECK_LIMIT < super::super::SOURCE_LIMIT);
+        let server = fake::serve_each(slow_post(SIX)).await;
+        let honcho = Honcho::new(config(&server.url));
+        let start = Instant::now();
+        let error = honcho.save("Bana kısa cevap ver.").await.unwrap_err();
+        assert!(
+            start.elapsed() < super::super::SOURCE_LIMIT,
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(error.to_string().contains("may still"), "{error}");
+        assert_eq!(posts(&server).len(), 2);
+    }
+
+    /// Through the seam's own `save_to` and its limit: a save that lands
+    /// is Honcho's alone, a timed-out one found by the check too, and one
+    /// not found is an error the caller keeps elsewhere.
+    #[tokio::test]
+    async fn the_seam_saves_to_honcho_within_its_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(dir.path()).unwrap();
+        let (http, keys) = (reqwest::Client::new(), Default::default());
+        let local = super::super::Local {
+            store: &store,
+            http: &http,
+            keys: &keys,
+            embedding: false,
+        };
+        let seam = |url: &str| {
+            let mut sources = super::super::Sources::default();
+            sources
+                .add(std::sync::Arc::new(Honcho::new(config(url))))
+                .unwrap();
+            sources
+        };
+        let saved = fake::serve_status(201, CREATED, Duration::ZERO).await;
+        let landed = fake::serve_each(slow_post(CREATED)).await;
+        let lost = fake::serve_each(slow_post(SIX)).await;
+        for (server, id) in [
+            (&saved, Some("honcho:c_new")),
+            (&landed, Some("honcho:c_new")),
+            (&lost, None),
+        ] {
+            let said = "Bana kısa cevap ver.";
+            let result = seam(&server.url).save_to(&local, NAME, said).await;
+            assert_eq!(result.ok(), id.map(Value::from), "{}", server.url);
+        }
+        assert!(local.recall("").await.unwrap().is_empty());
+        assert_eq!(posts(&lost).len(), 2);
     }
 
     const CARD: &str = r#"{"peer_card":[
