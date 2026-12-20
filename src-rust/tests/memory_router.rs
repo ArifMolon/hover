@@ -1576,8 +1576,8 @@ async fn main_model(
 
 /// The two mock services, shared by this file's tests: the Decision 2 base
 /// is process-wide.
-fn services() -> (Calls, String) {
-    static SHARED: OnceLock<(Calls, String)> = OnceLock::new();
+fn services() -> (Calls, String, Keys) {
+    static SHARED: OnceLock<(Calls, String, Keys)> = OnceLock::new();
     SHARED
         .get_or_init(|| {
             let calls: Calls = Default::default();
@@ -1599,15 +1599,23 @@ fn services() -> (Calls, String) {
                     })
             });
             reflexdesk::decision::set_loopback_base(&base).unwrap();
+            // `Keys` has no public fixture outside the crate: load once with
+            // a fake Google key, then put the environment back as it was.
+            let before = std::env::var_os("GOOGLE_API_KEY");
             std::env::set_var("GOOGLE_API_KEY", "fixture-google-key-0000");
-            (calls, base)
+            let keys = Keys::load(false);
+            match before {
+                Some(value) => std::env::set_var("GOOGLE_API_KEY", value),
+                None => std::env::remove_var("GOOGLE_API_KEY"),
+            }
+            (calls, base, keys)
         })
         .clone()
 }
 
 /// A runtime whose Decision 2 and main model are the mock services.
 fn runtime_with_models(reflex: bool) -> (Runtime, Events, tempfile::TempDir, Calls) {
-    let (calls, base) = services();
+    let (calls, base, keys) = services();
     let prefs = Prefs {
         vessel: Vessel::Local,
         local_url: format!("{base}/v1"),
@@ -1617,7 +1625,6 @@ fn runtime_with_models(reflex: bool) -> (Runtime, Events, tempfile::TempDir, Cal
         ..Default::default()
     };
     let (mut rt, events, dir) = runtime_with(prefs);
-    let keys = Keys::load(false);
     assert!(keys.present("google"));
     *rt.keys.get_mut().unwrap() = keys;
     (rt, events, dir, calls)
