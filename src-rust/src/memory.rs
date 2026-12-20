@@ -45,7 +45,9 @@ const ID_CHARS: usize = 200;
 pub trait MemorySource: Send + Sync {
     fn name(&self) -> &str;
     fn access(&self) -> Access;
-    /// Best match first. An empty query lists the latest facts.
+    /// Best match first. An empty query lists the latest facts. The seam's
+    /// time limit only cuts a recall that yields: file or network I/O must be
+    /// asynchronous or run in `spawn_blocking`.
     async fn recall(&self, query: &str) -> Result<Vec<Hit>>;
     /// Returns the new fact's id.
     async fn save(&self, text: &str) -> Result<Value>;
@@ -55,8 +57,9 @@ pub trait MemorySource: Send + Sync {
 
 /// The sources that are on besides the local store, which is always read.
 ///
-/// A customer package or admin setting will pick them where `Runtime::new`
-/// builds this; until then `default` is the local store alone.
+/// `Runtime::new` builds this with `for_dir`: the app's data folder adds
+/// project knowledge, any other folder nothing. A customer package or admin
+/// setting will pick the sources there later.
 #[derive(Default)]
 pub struct Sources {
     outside: Vec<Arc<dyn MemorySource>>,
