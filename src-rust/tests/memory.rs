@@ -871,6 +871,18 @@ async fn note_names_never_escape_or_overwrite() {
         let notes = writable_notes(root.path());
         assert!(notes.save("# Away\nx").await.is_err());
         assert!(names_in(outside.path()).is_empty());
+
+        // A link to another folder of the same vault passes the parent
+        // check; only the link check stops it.
+        let root = tempfile::tempdir().unwrap();
+        put(root.path(), "my-brain/.obsidian/app.json", "{}");
+        put(root.path(), "my-brain/Private/Diary.md", "Mine.\n");
+        let private = root.path().join("my-brain/Private");
+        std::os::unix::fs::symlink(&private, root.path().join("my-brain/Sohi")).unwrap();
+        let notes = writable_notes(root.path());
+        let before = tree(&private);
+        assert!(notes.save("# In\nx").await.is_err());
+        assert_eq!(tree(&private), before);
     }
     let root = tempfile::tempdir().unwrap();
     put(root.path(), "my-brain/Sohi", "a file\n");
