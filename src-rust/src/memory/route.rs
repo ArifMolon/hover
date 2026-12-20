@@ -174,7 +174,7 @@ pub fn lang(text: &str) -> Lang {
     static TR: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"[çğışöüÇĞİŞÖÜ]|\b(?:bu|bir|ve|mi|mu|ne|hangi|bana|beni|benim|da|de|nasil|neydi|nedir|",
-            r"sil|ara|bak|kaydet|ekle|listele|getir|yaz|var|yok)\b|\w{2,}(?:umu|imi|unu|ini|lari|leri)\b"
+            r"sil|ara|bak|kaydet|ekle|listele|getir)\b|\w{2,}(?:umu|unu|lari|leri)\b"
         ))
         .unwrap()
     });
@@ -304,13 +304,13 @@ fn re(pattern: &str) -> Regex {
 /// "Don't remember", "kaydetme": a request not to store something.
 static NEGATION: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"\b(?:don'?t|do not|never|please don'?t) (?:remember|save|store|record|note)\b|\b(?:kaydetme\w*|hatirlama\b|not alma)",
+        r"\b(?:don'?t|do not|never|please don'?t) (?:remember|save|store|record|note|delete|remove|erase)\b|\b(?:kaydetme\w*|hatirlama\b|not alma|silme\b)",
     )
 });
 static FORGET: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:forget|unut\w*)\b"));
 static REMOVE: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"\b(?:delete|remove|erase|wipe|clear|purge|get rid of|sil|sil(?:in|er|ebilir|mek)\w*|kaldir\w*|temizle\w*)\b",
+        r"\b(?:delete|remove|erase|wipe|purge|get rid of|sil|sil(?:in|er|ebilir|mek)\w*|kaldir\w*|temizle\w*)\b",
     )
 });
 /// "Remember to save my work": an instruction for the task, not a fact.
@@ -318,7 +318,7 @@ static REMIND_TO: LazyLock<Regex> = LazyLock::new(|| re(r"\bremember to \w+"));
 /// Something memory holds, for a delete verb that also deletes files.
 static MEMORY_THING: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"\b(?:facts?|memor\w*|hafiza\w*|bilgi\w*|notes?|not|notu\w*|notum\w*|notlar\w*|workflow\w*|akiş\w*|tercih\w*|preferences?)\b",
+        r"\b(?:facts?|memor\w*|hafiza\w*|bilgi\w*|notes?|not'\w*|notu\w*|notum\w*|notlar\w*|workflow\w*|akiş\w*|tercih\w*|preferences?)\b",
     )
 });
 /// "…, Honcho'ya da kaydet": after the read, save a summary there.
@@ -361,7 +361,7 @@ static PREFERENCE: LazyLock<Regex> = LazyLock::new(|| {
         r"keep in mind|genelde|usually|beni|benim ad\w*|my name|about me|hakkimda|",
         r"remember that i|i (?:like|love|hate|want|enjoy|dislike)|do i (?:want|like|love|hate|enjoy)|",
         r"am i (?:a|an|more of a)|istiyorum|istemiyorum|isterim|istemem|",
-        r"sev(?:iyor|er|mez)\w*|hoşlan\w*|beğen\w*|genellikle|çoğunlukla|mostly|typically|tend to|",
+        r"(?:sev|beğen)(?:iyor|ir|er|mez|mem|diğ)\w*|hoşlan\w*|",
         r"her zaman|asla|sik sik|bana\b.*\b(?:ver|hitap|yaz|cevap)\w*)\b"
     ))
 });
@@ -369,7 +369,9 @@ static PREFERENCE: LazyLock<Regex> = LazyLock::new(|| {
 static SELF: LazyLock<Regex> =
     LazyLock::new(|| re(r"\b(?:i|ben|\w+(?:iyorum|uyorum|üyorum|irim|erim|arim|urum|ürüm))\b"));
 /// "Daha çok sabah mı çalışırım": a leaning, when the user is the subject.
-static LEANING: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:daha çok|more often|rather)\b"));
+static LEANING: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"\b(?:daha çok|more often|rather|genellikle|çoğunlukla|mostly|typically|tend to)\b")
+});
 /// A fact about the user asked of memory: "Adımı biliyor musun?"
 static PERSONAL: LazyLock<Regex> =
     LazyLock::new(|| re(r"\b(?:adim\w*|ismim\w*|doğum günüm\w*|yaşim\w*)\b.*\b(?:bil|hatirl)\w*"));
@@ -412,11 +414,11 @@ static PAST_SAVE: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// "Yeni not: …", "New note: …": a note dictated after a colon.
 static NEW_NOTE: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:yeni (?:bir )?not|new note)\s*:"));
-/// A memory write with no source named: kept in Sohi's own store. "Save"
-/// alone is left out: it is mostly files and work.
+/// A memory write with no source named: kept in Sohi's own store. "Save",
+/// "record" and a bare "kaydet" are left out: they are mostly files and work.
 static KEEP_VERB: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"\b(?:remember|hatirla|kaydet|kaydeder misin|kaydedin|store|record|keep in mind|aklinda tut\w*)\b",
+        r"\b(?:remember|hatirla|keep in mind|aklinda tut\w*|(?:bunu|şunu|this|that) (?:kaydet|store)\w*)\b",
     )
 });
 static READ: LazyLock<Regex> = LazyLock::new(|| {
@@ -590,23 +592,24 @@ fn payload(text: &str) -> String {
     }
 }
 
-/// The local rules. Order: a negation, files or a task, a delete, an owner
-/// the words name, then the old "remember …" and "recall …" commands, a
-/// memory write with no owner, then a memory verb with no owner (unsure).
-/// Anything else is not memory.
+/// The local rules. Order: a negation or a task, a delete, an owner the
+/// words name, then the old "remember …" and "recall …" commands, a memory
+/// write with no owner, then a memory verb with no owner (unsure). Files
+/// stop a delete or an ownerless request. Anything else is not memory.
 pub fn rules(text: &str, ctx: &Context) -> Verdict {
     let folded = fold(text);
-    if NEGATION.is_match(&folded) || REMIND_TO.is_match(&folded) {
+    let task = REMIND_TO.is_match(&folded) && !PREFERENCE.is_match(&folded);
+    if NEGATION.is_match(&folded) || task || OPEN_APP.is_match(&folded) {
         return Verdict::NotMemory;
     }
     // Files, folders and repos are the file tools' work unless a memory
-    // source is named as where they are; opening an app is desktop work.
+    // source is named as where they are.
     let files = FILES.is_match(&folded) && !MEMORY_PLACE.is_match(&folded);
-    if files || OPEN_APP.is_match(&folded) {
-        return Verdict::NotMemory;
-    }
     let deleting =
         FORGET.is_match(&folded) || REMOVE.is_match(&folded) && MEMORY_THING.is_match(&folded);
+    if deleting && files {
+        return Verdict::NotMemory;
+    }
     if deleting {
         let (owner, rule) = named_owner(&folded, ctx).unwrap_or((Owner::Local, "forget"));
         let mut route = Route::new(owner, Op::Delete, text);
@@ -657,6 +660,9 @@ pub fn rules(text: &str, ctx: &Context) -> Verdict {
         }
         Some((false, _)) => return Verdict::Memory(Route::everywhere(text), "recall command"),
         None => {}
+    }
+    if files {
+        return Verdict::NotMemory;
     }
     if KEEP_VERB.is_match(&folded) && !QUESTION.is_match(&folded) {
         return Verdict::Memory(Route::new(Owner::Local, Op::Write, text), "save");

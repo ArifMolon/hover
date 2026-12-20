@@ -113,7 +113,13 @@ async fn score(fixture: &Value, classifier: &dyn Classifier) -> Vec<Scored> {
             None if ruled => ("-", "-", "local rule: not memory".to_owned()),
             None => ("-", "-", "model: not memory".to_owned()),
         };
-        let (o, p) = (got_owner == want_owner, got_op == want_op);
+        // A second source or a question first, when the row names one.
+        let extra = got.as_ref().is_none_or(|(r, _)| {
+            let also = r.also_read.map(Owner::name);
+            let need = serde_json::to_value(r.need).unwrap();
+            also == row["also_read"].as_str() && (row["need"].is_null() || need == row["need"])
+        });
+        let (o, p) = (got_owner == want_owner, got_op == want_op && extra);
         owner_right += o as usize;
         op_right += p as usize;
         println!(
@@ -356,6 +362,7 @@ fn a_dotless_i_is_turkish() {
     use reflexdesk::memory::route::{lang, Lang};
     assert_eq!(lang("Kalıcı yap."), Lang::Tr);
     assert_eq!(lang("Make it permanent."), Lang::En);
+    assert_eq!(lang("Delete my Gemini note."), Lang::En);
 }
 
 /// Row 24 names no project: with none in context Sohi asks which one, with
@@ -410,10 +417,41 @@ async fn requests_that_share_memory_words_are_not_memory() {
         "Bunu kaydetme, sadece hesapla.",
         "Masaüstündeki eski notları sil.",
         "Bu sayfayı PDF olarak kaydet.",
+        "It's not clear what this does.",
+        "Do not delete anything, just list them.",
+        "Record a screen video of this window.",
+        "Bu videoyu beğen.",
+        "How does this API typically respond?",
     ] {
         assert!(route(said, &never).await.is_none(), "{said}");
     }
     assert_eq!(never.asked(), 0);
+    // "Save my work" may be memory or work: no rule decides it is memory.
+    assert!(!matches!(
+        rules("Çalışmamı kaydet.", &Context::default()),
+        Verdict::Memory(..)
+    ));
+}
+
+/// A preference or a fact about the user stays memory even when it
+/// mentions files or starts with "remember to".
+#[test]
+fn a_preference_that_mentions_files_is_still_a_preference() {
+    for said in [
+        "Remember that I keep my repos in the Projects folder.",
+        "Remember to always reply in Turkish.",
+    ] {
+        match rules(said, &Context::default()) {
+            Verdict::Memory(route, _) => {
+                assert_eq!(
+                    (route.owner, route.op),
+                    (Owner::Honcho, Op::Write),
+                    "{said}"
+                )
+            }
+            _ => panic!("{said}: not routed"),
+        }
+    }
 }
 
 /// "Unutma" and "don't forget" ask to keep something, not to drop it.

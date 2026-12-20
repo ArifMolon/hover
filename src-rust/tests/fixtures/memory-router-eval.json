@@ -1,6 +1,6 @@
 {
   "source": "my-docs/research/memory-router-eval.md (Arif's AMB answers 2026-12-20; ticket 01 labels)",
-  "note": "op is the op after policy: knowledge+write and notes+delete/append/folder are refuse. owner null means not memory.",
+  "note": "need: the router asks this first. op is the op after policy: knowledge+write and notes+delete/append/folder are refuse. owner null means not memory.",
   "projects": ["örnek-app", "Proje A"],
   "rows": [
     {"id": 1, "text": "Bana kısa cevap ver, uzun açıklama istemiyorum.", "lang": "tr", "owner": "honcho", "op": "write"},
@@ -26,7 +26,7 @@
     {"id": 21, "text": "Veri tablosu `users` için hangi alanlar belgelenmiş?", "lang": "tr", "owner": "knowledge", "op": "read"},
     {"id": 22, "text": "Record that we decided on SQLite for the local store.", "lang": "en", "owner": "knowledge", "op": "refuse"},
     {"id": 23, "text": "Bu kararı proje lesson'ı olarak kaydet.", "lang": "tr", "owner": "knowledge", "op": "refuse"},
-    {"id": 24, "text": "Hangi servis hangi bundle'a bağlı?", "lang": "tr", "owner": "knowledge", "op": "read"},
+    {"id": 24, "text": "Hangi servis hangi bundle'a bağlı?", "lang": "tr", "owner": "knowledge", "op": "read", "need": "project"},
     {"id": 25, "text": "What is the lessons page for the release process?", "lang": "en", "owner": "knowledge", "op": "read"},
     {"id": 26, "text": "Bu projenin test komutları ne?", "lang": "tr", "owner": "knowledge", "op": "read"},
     {"id": 27, "text": "Glossary'deki \"adapter\" tanımı nedir?", "lang": "tr", "owner": "knowledge", "op": "read"},
