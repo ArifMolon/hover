@@ -5,11 +5,12 @@
 //! logged, cached or put in an error.
 use crate::{brand, settings};
 use anyhow::{bail, ensure, Context, Result};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -93,6 +94,72 @@ impl TenantSettings {
             ignored: Vec::new(),
         }
     }
+}
+
+/// Said when patient text is off and a request asks for a WhatsApp message.
+pub const NO_PATIENT_TEXT: &str =
+    "Patient messages are switched off for this clinic, so I cannot draft or send WhatsApp messages.";
+/// Why a patient chat window never reached the model.
+pub const WITHHELD: &str = "Patient chat withheld by this clinic's settings";
+/// The most of the admin's notes the planner gets.
+pub const NOTES_LIMIT: usize = 2000;
+
+impl Permissions {
+    /// The plain refusal for a request to draft or send a WhatsApp message
+    /// while patient text is off. Each send mode (`whatsapp`) is ticket 06's.
+    pub fn refusal(&self, request: &str) -> Option<&'static str> {
+        // "WhatsApp'tan", "WhatsApp'a" and "whats app" all start this way.
+        static WHATSAPP: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?i)\bwhats\s?app|\b(?:on|via|over)\s+wa\b").unwrap());
+        // Word starts, so Turkish suffixes (yazar, gönderir, iletin) match too.
+        static MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+                r"(?i)\b(?:message|text|send|draft|write|reply|answer|tell|notify|ping|contact|mesaj|gönder|yaz|taslak|cevap|yanıt|ilet|at)",
+            )
+            .unwrap()
+        });
+        (!self.patient_text && WHATSAPP.is_match(request) && MESSAGE.is_match(request))
+            .then_some(NO_PATIENT_TEXT)
+    }
+}
+
+impl TenantSettings {
+    /// The admin's notes for the planner, cut to `NOTES_LIMIT` characters.
+    pub fn planner_notes(&self) -> String {
+        self.notes.chars().take(NOTES_LIMIT).collect()
+    }
+}
+
+/// Whether a window may show patient chat (WhatsApp, Kommo / amoCRM).
+/// A browser window counts as one unless `address`, its page, is readable
+/// and on none of their domains: an unknown page fails closed.
+pub fn patient_window(app: &str, title: &str, address: Option<&str>) -> bool {
+    const NAMES: [&str; 3] = ["whatsapp", "kommo", "amocrm"];
+    const DOMAINS: [&str; 5] = [
+        "whatsapp.com",
+        "wa.me",
+        "kommo.com",
+        "amocrm.com",
+        "amocrm.ru",
+    ];
+    let named = format!("{app} {title}").to_lowercase();
+    if NAMES.iter().any(|n| named.contains(n)) {
+        return true;
+    }
+    if !crate::navigation::is_browser(app) {
+        return false;
+    }
+    let host = address
+        .and_then(|a| reqwest::Url::parse(a).ok())
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+        });
+    host.is_none_or(|h| {
+        DOMAINS
+            .iter()
+            .any(|d| h == *d || h.ends_with(&format!(".{d}")))
+    })
 }
 
 /// Where the settings in use came from, and when.

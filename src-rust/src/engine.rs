@@ -1333,6 +1333,8 @@ pub struct Runtime {
     stop_events: tokio::sync::watch::Sender<()>,
     pub web_alert: Mutex<Option<(Instant, String)>>,
     pub results: Mutex<crate::research::Results>,
+    /// A tenant build's settings in use, set by the shell; `None` in a plain build.
+    tenant: RwLock<Option<Arc<crate::tenant::TenantSettings>>>,
 }
 impl Runtime {
     pub fn new(
@@ -1371,7 +1373,23 @@ impl Runtime {
             stop_events: tokio::sync::watch::channel(()).0,
             web_alert: Mutex::new(None),
             results: Mutex::default(),
+            // A tenant build is gated from the first moment: safe defaults
+            // until the shell hands over the cache or the admin's answer.
+            tenant: RwLock::new(
+                crate::brand::TENANT.map(|t| Arc::new(crate::tenant::TenantSettings::safe(t))),
+            ),
         })
+    }
+    /// Ask the tenant's admin and use its answer (or the settings kept).
+    pub async fn refresh_tenant(&self, tenant: &crate::tenant::Tenant) {
+        self.set_tenant(Some(tenant.refresh(&self.http).await.0));
+    }
+    pub fn set_tenant(&self, settings: Option<Arc<crate::tenant::TenantSettings>>) {
+        *self.tenant.write().unwrap() = settings;
+    }
+    /// The tenant's permissions and notes, read-only; `None` in a plain build.
+    pub fn tenant(&self) -> Option<Arc<crate::tenant::TenantSettings>> {
+        self.tenant.read().unwrap().clone()
     }
     pub fn session(&self) -> Result<tokio::sync::OwnedRwLockReadGuard<()>> {
         self.connection
@@ -1586,7 +1604,38 @@ impl Runtime {
         })
         .await??;
         f.index()?;
-        self.check_observation(f, start)
+        let f = self.check_observation(f, start)?;
+        // Patient chat is withheld like a private window: no frame leaves here.
+        // The capture is the one window (a desktop-independent window filter),
+        // so only that window is checked.
+        if self.patient_gate() {
+            let address = self.page_address(&f.window, display).await;
+            ensure!(
+                !crate::tenant::patient_window(&f.window.app, &f.window.title, address.as_deref()),
+                crate::tenant::WITHHELD
+            );
+        }
+        Ok(f)
+    }
+    /// Patient text is off in this tenant build.
+    pub(crate) fn patient_gate(&self) -> bool {
+        self.tenant().is_some_and(|t| !t.permissions.patient_text)
+    }
+    /// The page address of browser window `w`, only when the page read is
+    /// that same window. Ids come from one scheme (the window number); 0 is unknown.
+    async fn page_address(&self, w: &WindowInfo, display: Option<u32>) -> Option<String> {
+        if !crate::navigation::is_browser(&w.app) || w.id == 0 {
+            return None;
+        }
+        let dev = self.device.clone();
+        let page = tokio::task::spawn_blocking(move || match display {
+            Some(id) => dev.browser_page_on(id),
+            None => dev.browser_page(false),
+        })
+        .await
+        .ok()?
+        .ok()??;
+        (page.window.id == w.id && page.window.pid == w.pid).then_some(page.document)
     }
     // Public post reads do not create actionable targets or a window ID.
     fn check_observation(&self, mut f: Frame, start: Instant) -> Result<Frame> {
@@ -1851,6 +1900,11 @@ impl Runtime {
             "Enter a short goal"
         );
         let said = goal.trim();
+        if direct.is_none() {
+            if let Some(no) = self.tenant().and_then(|t| t.permissions.refusal(said)) {
+                bail!(no);
+            }
+        }
         let trace = Arc::new(crate::trace::Trace::default());
         // When no local rule recognizes the wording, ask the intent
         // classifier what the request is. A confident answer is restated in
@@ -2047,6 +2101,10 @@ impl Runtime {
             conversation: understood
                 .as_ref()
                 .is_some_and(|u| u.intent == "conversation" && u.confidence >= 0.9),
+            tenant_notes: self
+                .tenant()
+                .map(|t| k.redactor.clean(&t.planner_notes()))
+                .unwrap_or_default(),
         };
         let mut job = Run {
             engine: self,
