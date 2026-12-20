@@ -1,3 +1,5 @@
+import { readTools } from './voice-tools.js'
+
 export const $ = (s) => document.querySelector(s)
 export const all = (s) => [...document.querySelectorAll(s)]
 export const safe = (v) =>
@@ -15,26 +17,37 @@ export const select = (id, values, title, cls = '') =>
     .join('')}</select>${icon('caret-down')}</span>`
 export const sw = (key, title, desc) =>
   `<label class="switch-row"><span><strong>${title}</strong><small>${desc}</small></span><input type="checkbox" id="${key}" role="switch"><span class="switch"></span></label>`
-export const providers = {
-  gemini: 'Gemini 4 Neon · API',
-  carbon: 'Gemini 4 Carbon · API',
-  codex: 'Codex · ChatGPT',
-  claude: 'Claude · Subscription',
-  anthropic: 'Anthropic API',
-  openai: 'OpenAI API',
-  local: 'Local model',
-  compatible: 'Compatible API',
+// The execution choices by their `vessel` value. Their text comes from the
+// snapshot's `catalogue`; until it arrives each one shows its value.
+export const providers = Object.fromEntries(
+  ['gemini', 'carbon', 'codex', 'claude', 'anthropic', 'openai', 'local', 'compatible'].map((v) => [v, v]),
+)
+export const providerShort = {}
+export const providerDescriptions = {}
+export function readCatalogue(catalogue) {
+  readTools(catalogue?.tools)
+  if (!catalogue?.providers) return
+  for (const { id, label, short, description } of catalogue.providers) {
+    if (!Object.hasOwn(providers, id)) continue
+    providers[id] = label
+    providerShort[id] = short
+    providerDescriptions[id] = description
+  }
+  // The model lists were built before the first snapshot.
+  if (typeof document === 'undefined') return
+  for (const el of all('#vessel option, #widget-planner option, #planner option'))
+    if (Object.hasOwn(providers, el.value)) el.textContent = providers[el.value]
 }
 export const codexPresets = {
   standard: 'Standard · CLI or custom model',
   astra_fast: 'Astra 6.3 · Fast',
   sol_ultrafast: 'Sol 6.2 · Ultrafast',
 }
-const executors = {
+const executors = () => ({
   ...providers,
   astra_fast: codexPresets.astra_fast,
   sol_ultrafast: codexPresets.sol_ultrafast,
-}
+})
 export const executionChoice = (prefs) =>
   prefs.vessel === 'codex' && prefs.codex_preset && prefs.codex_preset !== 'standard'
     ? prefs.codex_preset
@@ -142,7 +155,7 @@ export function widget() {
   <div class="widget-options">
     ${mode}
     <div class="model-line">
-      <div><small>Execution model</small>${select('widget-planner', executors, 'Execution model')}</div>
+      <div><small>Execution model</small>${select('widget-planner', executors(), 'Execution model')}</div>
       <div><small>Voice</small>${select('widget-voice', voices, 'Voice service')}</div>
     </div>
     <div class="width-setting"><label for="bar-width">Bar width</label><input id="bar-width" type="range" min="316" max="640" step="4" value="424"><output for="bar-width">424</output><button type="button" data-action="reset-place">Reset position &amp; size</button></div>
@@ -379,7 +392,7 @@ export function consoleView() {
   <article>
     <header class="app-head">
       <div class="voice-brand">${mark}<b>Hover</b></div>
-      <div class="vessel">${icon('stack-simple')}${select('vessel', executors, 'Active execution model', 'bare')}</div><span class="divider"></span><button class="reflex-link" data-tab="connections" data-destination="planner">${icon('lightning')}<span id="reflex-label"></span></button><span class="push"></span><button class="link float-launch" data-action="widget">${icon('cursor')} Command bar <kbd id="hotkey" aria-hidden="true">⌥ Space</kbd></button>${stop}
+      <div class="vessel">${icon('stack-simple')}${select('vessel', executors(), 'Active execution model', 'bare')}</div><span class="divider"></span><button class="reflex-link" data-tab="connections" data-destination="planner">${icon('lightning')}<span id="reflex-label"></span></button><span class="push"></span><button class="link float-launch" data-action="widget">${icon('cursor')} Command bar <kbd id="hotkey" aria-hidden="true">⌥ Space</kbd></button>${stop}
       <div class="voice-window-controls">
         <button type="button" data-action="minimize-voice">${icon('minus')}Minimize</button>
         <button type="button" data-tab="session">${icon('arrow-left')}Back to Session</button>

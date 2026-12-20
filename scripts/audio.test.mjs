@@ -1,10 +1,17 @@
 import test from 'node:test'
 import { Player } from '../public/playout.js'
 import { voiceLine, reviseSpeech, finishSpeech } from '../public/voice-receipts.js'
+import { readTools } from '../public/voice-tools.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { Conversation, LiveInput, pcm, echoSafe, TRANSIENT_MS, WARM_MS, LEAD, FADE } from '../public/audio.js'
+
+// Receipt names come from the native catalogue.
+readTools(
+  JSON.parse(readFileSync(new URL('../src-rust/tests/fixtures/tool-catalogue.json', import.meta.url), 'utf8'))
+    .catalogue.tools,
+)
 
 test('A spoken workflow receipt keeps the playback handoff until the last sample', () => {
   const modes = []

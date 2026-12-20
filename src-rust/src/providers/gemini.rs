@@ -1,6 +1,6 @@
 //! Gemini through the Google API. Which Gemini model runs is a setting of
 //! this provider, carried by the `vessel` choice.
-use super::execution::{Call, Provider};
+use super::execution::{Call, Menu, Provider};
 use crate::{
     decision::base,
     settings::{request, Keys, Prefs, Vessel},
@@ -46,6 +46,17 @@ fn chosen(p: &Prefs) -> GeminiModel {
 
 pub(super) struct Gemini;
 impl Provider for Gemini {
+    fn menu(&self, v: Vessel) -> Menu {
+        let (label, short) = match v {
+            Vessel::Google(GeminiModel::Carbon) => ("Gemini 4 Carbon · API", "Carbon"),
+            _ => ("Gemini 4 Neon · API", "Neon"),
+        };
+        Menu {
+            label,
+            short,
+            description: "Google AI credits · Shares a key with Decision 2 and Gemini Live.",
+        }
+    }
     fn name(&self) -> &'static str {
         "Google API"
     }

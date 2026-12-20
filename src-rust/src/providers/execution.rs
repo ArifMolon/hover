@@ -9,6 +9,7 @@ use crate::{
 use anyhow::{bail, Result};
 use futures_util::future::BoxFuture;
 use reqwest::Client;
+use serde_json::{json, Value};
 
 /// One request to the chosen execution model. `text` is already redacted.
 pub(crate) struct Call<'a> {
@@ -20,7 +21,17 @@ pub(crate) struct Call<'a> {
     pub structured: bool,
 }
 
+/// What the interface's model lists show for one execution choice.
+pub(crate) struct Menu {
+    pub label: &'static str,
+    /// Stands for the model where there is little room and none is set.
+    pub short: &'static str,
+    pub description: &'static str,
+}
+
 pub(crate) trait Provider: Sync {
+    /// The interface's text for the choice `v`, one of this provider's.
+    fn menu(&self, v: Vessel) -> Menu;
     /// The provider's own name, such as "OpenAI API".
     fn name(&self) -> &'static str;
     /// The model setting this provider sends. Empty means the CLI default.
@@ -60,6 +71,28 @@ pub(crate) fn of(v: Vessel) -> &'static dyn Provider {
         Vessel::Local => &local::Local,
         Vessel::Compatible => &compatible::Compatible,
     }
+}
+
+/// The choices the interface offers, in the order it lists them.
+const CHOICES: [Vessel; 8] = [
+    Vessel::Gemini,
+    Vessel::Carbon,
+    Vessel::Codex,
+    Vessel::Claude,
+    Vessel::Anthropic,
+    Vessel::Openai,
+    Vessel::Local,
+    Vessel::Compatible,
+];
+/// Each choice with its `vessel` value and its interface text.
+pub(crate) fn published() -> Vec<Value> {
+    CHOICES
+        .iter()
+        .map(|&v| {
+            let m = of(v).menu(v);
+            json!({"id":v,"label":m.label,"short":m.short,"description":m.description})
+        })
+        .collect()
 }
 
 /// Forget model lists cached by providers, after a sign-in or settings change.
@@ -132,6 +165,31 @@ mod tests {
         p.codex_preset = CodexPreset::AstraFast;
         assert_eq!(p.executor(), "gpt-6.3-astra · fast · Codex CLI");
         assert_eq!(of(p.vessel).model(&p), "gpt-6.3-astra");
+    }
+
+    #[test]
+    fn every_choice_publishes_its_interface_text() {
+        let list = published();
+        let ids: Vec<_> = list.iter().map(|p| p["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            [
+                "gemini",
+                "carbon",
+                "codex",
+                "claude",
+                "anthropic",
+                "openai",
+                "local",
+                "compatible"
+            ]
+        );
+        assert_eq!(list[1]["label"], "Gemini 4 Carbon · API");
+        assert_eq!(list[1]["short"], "Carbon");
+        assert_eq!(list[3]["label"], "Claude · Subscription");
+        assert!(list
+            .iter()
+            .all(|p| !p["description"].as_str().unwrap().is_empty()));
     }
 
     #[test]

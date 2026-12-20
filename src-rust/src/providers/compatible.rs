@@ -1,13 +1,21 @@
 //! Any remote server with a supported wire format. Its key is scoped to the
 //! endpoint, and OpenRouter's key is used for OpenRouter.
-use super::execution::{endpoint_generate, endpoint_models, Call, Provider};
-use crate::settings::{Keys, Prefs};
+use super::execution::{endpoint_generate, endpoint_models, Call, Menu, Provider};
+use crate::settings::{Keys, Prefs, Vessel};
 use anyhow::Result;
 use futures_util::future::BoxFuture;
 use reqwest::Client;
 
 pub(super) struct Compatible;
 impl Provider for Compatible {
+    fn menu(&self, _: Vessel) -> Menu {
+        Menu {
+            label: "Compatible API",
+            short: "Compatible API",
+            description:
+                "This HTTPS endpoint receives your requests. Its key is tied to the saved API base.",
+        }
+    }
     fn name(&self) -> &'static str {
         "Compatible API"
     }

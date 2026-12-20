@@ -1,12 +1,19 @@
 //! OpenAI's Responses API. Base URL and wire format live in `endpoint::Target`.
-use super::execution::{endpoint_generate, endpoint_models, Call, Provider};
-use crate::settings::{Keys, Prefs};
+use super::execution::{endpoint_generate, endpoint_models, Call, Menu, Provider};
+use crate::settings::{Keys, Prefs, Vessel};
 use anyhow::Result;
 use futures_util::future::BoxFuture;
 use reqwest::Client;
 
 pub(super) struct Openai;
 impl Provider for Openai {
+    fn menu(&self, _: Vessel) -> Menu {
+        Menu {
+            label: "OpenAI API",
+            short: "OpenAI API",
+            description: "Uses the Responses API with storage disabled.",
+        }
+    }
     fn name(&self) -> &'static str {
         "OpenAI API"
     }

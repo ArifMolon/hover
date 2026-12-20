@@ -1,12 +1,19 @@
 //! A model server on this device, reached on loopback only.
-use super::execution::{endpoint_generate, endpoint_models, Call, Provider};
-use crate::settings::{Keys, Prefs};
+use super::execution::{endpoint_generate, endpoint_models, Call, Menu, Provider};
+use crate::settings::{Keys, Prefs, Vessel};
 use anyhow::Result;
 use futures_util::future::BoxFuture;
 use reqwest::Client;
 
 pub(super) struct Local;
 impl Provider for Local {
+    fn menu(&self, _: Vessel) -> Menu {
+        Menu {
+            label: "Local model",
+            short: "Local model",
+            description: "Use Ollama, LM Studio or another model server on this computer.",
+        }
+    }
     fn name(&self) -> &'static str {
         "Local"
     }

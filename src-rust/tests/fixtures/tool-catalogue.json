@@ -1,4 +1,74 @@
 {
+  "catalogue": {
+    "tools": [
+      {
+        "icon": "wrench",
+        "label": "Tool",
+        "name": "status",
+        "reach": null
+      },
+      {
+        "icon": "wrench",
+        "label": "Tool",
+        "name": "stop",
+        "reach": null
+      },
+      {
+        "icon": "cursor-click",
+        "label": "Desktop task",
+        "name": "run_desktop_task",
+        "reach": "voice"
+      },
+      {
+        "icon": "globe",
+        "label": "Research",
+        "name": "research_with_firecrawl",
+        "reach": "voice"
+      },
+      {
+        "icon": "monitor",
+        "label": "Read screen",
+        "name": "inspect_screen",
+        "reach": "voice"
+      },
+      {
+        "icon": "stack",
+        "label": "Search Memory",
+        "name": "recall_memory",
+        "reach": "voice"
+      },
+      {
+        "icon": "stack",
+        "label": "Save to Memory",
+        "name": "save_memory",
+        "reach": "voice"
+      },
+      {
+        "icon": "wrench",
+        "label": "Tool",
+        "name": "pause_or_stop_agent",
+        "reach": "voice"
+      },
+      {
+        "icon": "image-square",
+        "label": "Generate image",
+        "name": "generate_image",
+        "reach": "native"
+      },
+      {
+        "icon": "squares-four",
+        "label": "Open panel",
+        "name": "control_app_ui",
+        "reach": "native"
+      },
+      {
+        "icon": "sliders-horizontal",
+        "label": "Studio change",
+        "name": "control_studio",
+        "reach": "native"
+      }
+    ]
+  },
   "duplex": [
     {
       "description": "Carry out a desktop action or follow-up. Preserve the speaker's goal, constraints and references.",

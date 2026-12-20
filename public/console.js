@@ -1,4 +1,5 @@
 import { voiceLine, voiceToolName, reviseSpeech, finishSpeech } from './voice-receipts.js'
+import { toolFace } from './voice-tools.js'
 import { tables } from './research.js'
 import {
   $,
@@ -25,16 +26,6 @@ const pct = (v) => Math.round((v || 0) * 100) + '%'
 const ms = (v) => (v < 1 ? v.toFixed(2) : v < 10 ? v.toFixed(1) : String(Math.round(v)))
 const plain = (value) => String(value ?? '').replace(/[\u2013\u2014]/g, '-')
 const clockTotal = (c) => Object.keys(clockNames).reduce((t, k) => t + (c?.[k] || 0), 0)
-const toolIcons = new Map([
-  ['save_memory', 'stack'],
-  ['recall_memory', 'stack'],
-  ['inspect_screen', 'monitor'],
-  ['run_desktop_task', 'cursor-click'],
-  ['control_app_ui', 'squares-four'],
-  ['control_studio', 'sliders-horizontal'],
-  ['generate_image', 'image-square'],
-])
-
 const phases = {
   verified: 'check-circle',
   blocked: 'shield-warning',
@@ -330,7 +321,7 @@ export function consoleUI(ctx) {
     count.textContent = rows.length
     $('#voice-tool-list').innerHTML = rows.length
       ? rows.map(({ name, title, status, detail, tone, panel }) => {
-          const symbol = name === 'research_with_firecrawl' ? fireIcon : icon(toolIcons.get(name) || 'wrench')
+          const symbol = name === 'research_with_firecrawl' ? fireIcon : icon(toolFace(name)?.icon || 'wrench')
           return `<article class="voice-tool" data-tone="${tone}">
             <span class="tool-symbol">${symbol}</span>
             <div class="tool-summary">

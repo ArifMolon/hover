@@ -1,11 +1,18 @@
 //! Claude through Claude Code, with the user's sign-in or an OAuth token.
-use super::execution::{Call, Provider};
-use crate::settings::{Keys, Prefs};
+use super::execution::{Call, Menu, Provider};
+use crate::settings::{Keys, Prefs, Vessel};
 use anyhow::Result;
 use futures_util::future::BoxFuture;
 
 pub(super) struct Claude;
 impl Provider for Claude {
+    fn menu(&self, _: Vessel) -> Menu {
+        Menu {
+            label: "Claude · Subscription",
+            short: "Claude",
+            description: "Uses your selected account through Claude Code.",
+        }
+    }
     fn name(&self) -> &'static str {
         "Claude CLI"
     }

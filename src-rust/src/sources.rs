@@ -119,6 +119,14 @@ impl Sources {
     pub fn tools(&self) -> impl Iterator<Item = &SourceTool> {
         self.shown.iter().map(|&(s, t)| &self.list[s].tools()[t])
     }
+    /// The same tools as the interface shows them: under the source's
+    /// name with a generic icon.
+    pub fn display(&self) -> impl Iterator<Item = (&SourceTool, &str, &'static str)> {
+        self.shown.iter().map(|&(s, t)| {
+            let source = self.list[s].as_ref();
+            (&source.tools()[t], source.name(), "wrench")
+        })
+    }
     fn find(&self, name: &str) -> Option<(&dyn Source, &SourceTool)> {
         self.shown.iter().find_map(|&(s, t)| {
             let source = self.list[s].as_ref();
