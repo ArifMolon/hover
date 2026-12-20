@@ -29,7 +29,8 @@ pub(crate) fn region() -> String {
 pub mod recorder {
     #[cfg(target_os = "macos")]
     pub use super::macos::{
-        record_poll as poll, record_running as running, record_start as start, record_stop as stop,
+        record_pause as pause, record_poll as poll, record_running as running,
+        record_start as start, record_stop as stop,
     };
 
     #[cfg(not(target_os = "macos"))]
@@ -38,6 +39,8 @@ pub mod recorder {
     }
     #[cfg(not(target_os = "macos"))]
     pub fn stop() {}
+    #[cfg(not(target_os = "macos"))]
+    pub fn pause(_paused: bool) {}
     #[cfg(not(target_os = "macos"))]
     pub fn running() -> bool {
         false

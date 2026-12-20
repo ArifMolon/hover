@@ -56,6 +56,7 @@ extern "C" {
     fn rd_window_action(pid: i32, wid: u32, action: i32, target_display: u32) -> bool;
     fn rd_record_start() -> bool;
     fn rd_record_stop();
+    fn rd_record_pause(paused: bool);
     fn rd_record_running() -> bool;
     fn rd_record_poll() -> *mut c_char;
 }
@@ -119,6 +120,11 @@ pub fn record_start() -> Result<()> {
 
 pub fn record_stop() {
     unsafe { rd_record_stop() };
+}
+
+/// Pause the tap: it reads nothing while paused and drops what it queued.
+pub fn record_pause(paused: bool) {
+    unsafe { rd_record_pause(paused) };
 }
 
 pub fn record_running() -> bool {

@@ -2400,6 +2400,8 @@ static NSMutableArray *recQueue = nil;
 static CFMachPortRef recTap = NULL;
 static _Atomic bool recRunning = false;
 static _Atomic bool recStopRequested = false;
+// Paused: the tap callback returns before it reads anything from the screen.
+static _Atomic bool recPaused = false;
 
 static void recPush(NSDictionary *entry) {
     if (!entry) return;
@@ -2471,10 +2473,14 @@ static void recCaptureElement(AXUIElementRef el, NSString *kind, NSString *short
         }
 
         AXUIElementRef window = nil;
+        // A hung app must not stall the tap thread for the default 6 s.
+        if (el) AXUIElementSetMessagingTimeout(el, 0.08);
         if (el) {
             id w = attribute(el, @"AXWindow");
-            if (w && CFGetTypeID((__bridge CFTypeRef)w) == AXUIElementGetTypeID())
+            if (w && CFGetTypeID((__bridge CFTypeRef)w) == AXUIElementGetTypeID()) {
                 window = (__bridge AXUIElementRef)w;
+                AXUIElementSetMessagingTimeout(window, 0.08);
+            }
         }
         bool isPrivate = window ? browserWindowIsPrivate(window) : false;
         bool isPwd = recIsPassword(el);
@@ -2521,7 +2527,8 @@ static void recCaptureElement(AXUIElementRef el, NSString *kind, NSString *short
         }
         if ([kind isEqual:@"text_commit"] && el) {
             id rawVal = attribute(el, @"AXValue");
-            if ([rawVal isKindOfClass:[NSString class]]) {
+            // A document or terminal buffer is not a typed value: over 64 KB it is dropped.
+            if ([rawVal isKindOfClass:[NSString class]] && ((NSString *)rawVal).length <= 65536) {
                 entry[@"value"] = (NSString *)rawVal;
             }
         }
@@ -2537,6 +2544,7 @@ static CGEventRef recReceive(CGEventTapProxy proxy, CGEventType type, CGEventRef
         if (recTap) CGEventTapEnable(recTap, true);
         return event;
     }
+    if (atomic_load(&recPaused)) return event;
     if (CGEventGetIntegerValueField(event, kCGEventSourceUserData) == rdTag) return event;
 
     if (type == kCGEventLeftMouseDown) {
@@ -2564,6 +2572,7 @@ static CGEventRef recReceive(CGEventTapProxy proxy, CGEventType type, CGEventRef
             id focused = attribute(sys, @"AXFocusedUIElement");
             if (focused && CFGetTypeID((__bridge CFTypeRef)focused) == AXUIElementGetTypeID()) {
                 el = (AXUIElementRef)CFRetain((__bridge CFTypeRef)focused);
+                AXUIElementSetMessagingTimeout(el, 0.08);
             }
             CFRelease(sys);
         }
@@ -2579,27 +2588,32 @@ static CGEventRef recReceive(CGEventTapProxy proxy, CGEventType type, CGEventRef
 
 bool rd_record_start(void) {
     if (atomic_load(&recRunning)) return true;
-    if (!AXIsProcessTrusted() && !CGPreflightListenEventAccess()) return false;
+    // The listen-only tap needs Input Monitoring; reading controls needs Accessibility.
+    if (!CGPreflightListenEventAccess() || !AXIsProcessTrusted()) return false;
     atomic_store(&recStopRequested, false);
+    atomic_store(&recPaused, false);
     os_unfair_lock_lock(&recLock);
     recQueue = [NSMutableArray array];
     os_unfair_lock_unlock(&recLock);
     atomic_store(&recRunning, true);
+    // The caller learns whether the tap really exists, not that a thread was queued.
+    dispatch_semaphore_t created = dispatch_semaphore_create(0);
+    __block bool tapOk = false;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
             CGEventMask mask = CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventKeyDown);
             recTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly,
                                       mask, recReceive, NULL);
-            if (!recTap) {
-                atomic_store(&recRunning, false);
-                return;
-            }
-            CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, recTap, 0);
+            CFRunLoopSourceRef source = recTap ? CFMachPortCreateRunLoopSource(NULL, recTap, 0) : NULL;
+            tapOk = source != NULL;
+            dispatch_semaphore_signal(created);
             if (source) {
                 CFRunLoopRef loop = CFRunLoopGetCurrent();
                 CFRunLoopAddSource(loop, source, kCFRunLoopCommonModes);
                 CGEventTapEnable(recTap, true);
-                while (!atomic_load(&recStopRequested) && CFMachPortIsValid(recTap) && CGEventTapIsEnabled(recTap)) {
+                // A tap the system turned off for a moment is switched on again by
+                // recReceive; only a stop request or an invalid port ends the loop.
+                while (!atomic_load(&recStopRequested) && CFMachPortIsValid(recTap)) {
                     @autoreleasepool {
                         SInt32 reason = CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.2, false);
                         if (reason == kCFRunLoopRunFinished || reason == kCFRunLoopRunStopped) break;
@@ -2608,13 +2622,29 @@ bool rd_record_start(void) {
                 CFRunLoopRemoveSource(loop, source, kCFRunLoopCommonModes);
                 CFRelease(source);
             }
-            CFMachPortInvalidate(recTap);
-            CFRelease(recTap);
-            recTap = NULL;
+            if (recTap) {
+                CFMachPortInvalidate(recTap);
+                CFRelease(recTap);
+                recTap = NULL;
+            }
             atomic_store(&recRunning, false);
         }
     });
-    return true;
+    if (dispatch_semaphore_wait(created, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) != 0) {
+        // The tap thread never answered: end it if it ever starts.
+        atomic_store(&recStopRequested, true);
+        return false;
+    }
+    return tapOk;
+}
+
+void rd_record_pause(bool paused) {
+    atomic_store(&recPaused, paused);
+    if (paused) {
+        os_unfair_lock_lock(&recLock);
+        [recQueue removeAllObjects];
+        os_unfair_lock_unlock(&recLock);
+    }
 }
 
 void rd_record_stop(void) {

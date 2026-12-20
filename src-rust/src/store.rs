@@ -418,6 +418,17 @@ impl Store {
             .map_err(Into::into)
     }
 
+    /// Remove a raw recording (typed text, window titles). True when it existed.
+    pub fn delete_recording_session(&self, id: &str) -> Result<bool> {
+        let changed = self
+            .conn
+            .lock()
+            .unwrap()
+            .prepare_cached("DELETE FROM recording_sessions WHERE id=?")?
+            .execute([id])?;
+        Ok(changed > 0)
+    }
+
     pub fn list_recording_sessions(&self) -> Result<Vec<RecordingSession>> {
         let c = self.conn.lock().unwrap();
         let mut q = c.prepare_cached(
@@ -796,6 +807,11 @@ mod chat_tests {
                 .elapsed_ms,
             1000
         );
+        // Discarding or saving removes the raw recording for good.
+        assert!(store.delete_recording_session("sess-1").unwrap());
+        assert!(!store.delete_recording_session("sess-1").unwrap());
+        assert!(store.recording_session("sess-1").unwrap().is_none());
+        assert_eq!(store.list_recording_sessions().unwrap().len(), 0);
 
         let activity = Activity {
             id: "act-mail-open".into(),
