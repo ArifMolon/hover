@@ -72,3 +72,29 @@ test('A memory receipt names the owner, a fallback and a save after the read', a
   assert(note.includes('Memory: knowledge · read · local rule project knowledge; honcho · write'), note)
   assert(ctx.memoryNote({ memory: ['<img>'] }).includes('&#60;img&#62;'))
 })
+
+// A typed read that also saved (row 60) shows the hits, then where the
+// summary went; a read that found nothing shows its own sentence.
+test('A read that saved shows its hits and then its sentence', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { runInNewContext } = await import('node:vm')
+  const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
+  const body = source.slice(source.indexOf('function answer(payload)'))
+  const expression = body.match(/const text =\s*([\s\S]*?)\n\s*if \(!text/)[1]
+  const shown = (payload) => runInNewContext(expression, { payload })
+  const hits = [{ body: 'Project A: Storage' }, { body: 'Project A: Receipts' }]
+  assert.equal(
+    shown({ matches: hits, saved: true, message: "2 sonuç buldum. Honcho'ya ulaşamadım, bu cihaza kaydettim." }),
+    "Project A: Storage\nProject A: Receipts\n\n2 sonuç buldum. Honcho'ya ulaşamadım, bu cihaza kaydettim.",
+  )
+  assert.equal(
+    shown({ matches: hits, message: 'Found 2 matches, but I could not save the summary.' }),
+    'Project A: Storage\nProject A: Receipts\n\nFound 2 matches, but I could not save the summary.',
+  )
+  assert.equal(shown({ matches: hits }), 'Project A: Storage\nProject A: Receipts')
+  assert.equal(
+    shown({ matches: [], message: 'I found nothing, so nothing was saved to Honcho.' }),
+    'I found nothing, so nothing was saved to Honcho.',
+  )
+  assert.equal(shown({ matches: [] }), 'No matching memories')
+})

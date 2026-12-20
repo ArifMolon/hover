@@ -971,13 +971,16 @@ function answer(payload) {
   }
   const text =
     payload.answer ||
-    payload.matches?.map((m) => m.body).join('\n') ||
+    // A read that also saved (row 60) says where the summary went.
+    [payload.matches?.map((m) => m.body).join('\n'), payload.matches?.length && payload.message]
+      .filter(Boolean)
+      .join('\n\n') ||
     (payload.saved
       ? payload.message || 'Memory saved'
       : payload.proposed
         ? payload.message || 'Preview · ' + payload.proposed
         : payload.matches
-          ? 'No matching memories'
+          ? payload.message || 'No matching memories'
           : payload.rows
             ? `${payload.rows.length} results ready in Research.`
             : payload.message)
