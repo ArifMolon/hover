@@ -83,11 +83,26 @@ pub(crate) enum MemoryCall<'a> {
 
 /// The run path's memory step, by local rules only: no model is asked.
 pub(crate) fn memory_call(goal: &str) -> Option<MemoryCall<'_>> {
-    use crate::memory::route::{clear, fold, policy, rules, Context, Op, Owner, Route, Verdict};
+    use crate::memory::route::{
+        clear, fold, policy, rules, Context, Kind, Op, Owner, Route, Verdict,
+    };
     // Project knowledge named by its name, not by "this project": a typed
     // file task in the project ("Bu projede README'yi yaz") stays a task.
     static KNOWLEDGE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\b(?:glossary|lesson|bundle|okf|knowledge|we decided|karar)").unwrap()
+    });
+    // A delete of something Sohi keeps, not of a tab, a network or a file.
+    static KEPT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"\b(?:facts?|memor(?:y|ies)|hafiza\w*|kayd\w*|kayit\w*|honcho\w*|",
+            r"what (?:do )?you (?:know|remember))\b"
+        ))
+        .unwrap()
+    });
+    // The vault, or a note itself, as the thing written or deleted; "in my
+    // notes" alone may be any notes app, so the task keeps its lane.
+    static NOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:obsidian|vault\w*|notum\w*|notlarim\w*|nota|notu)\b").unwrap()
     });
     // A memory tool is already asked for memory; a typed request or task is
     // not, so it needs words that clearly ask memory (a memory verb, or a
@@ -99,13 +114,21 @@ pub(crate) fn memory_call(goal: &str) -> Option<MemoryCall<'_>> {
             let route = policy(route);
             match route.op {
                 Op::Read if clear(goal) => return Some(MemoryCall::Read(route, rule)),
-                // Nothing is deleted before the card, so a delete is safe to take.
-                Op::Delete => return Some(MemoryCall::Forget(route, rule)),
-                Op::Refuse
+                // Nothing is deleted before the card; the words still have to
+                // name what Sohi keeps, so "forget this tab group" stays a task.
+                Op::Delete
                     if clear(goal)
-                        || route.owner == Owner::Notes
-                        || KNOWLEDGE.is_match(&fold(goal)) =>
+                        || route.kind == Kind::Workflow
+                        || KEPT.is_match(&fold(goal)) =>
                 {
+                    return Some(MemoryCall::Forget(route, rule))
+                }
+                Op::Refuse if route.owner == Owner::Notes => {
+                    if NOTE.is_match(&fold(goal)) {
+                        return Some(MemoryCall::Refuse(route, rule));
+                    }
+                }
+                Op::Refuse if clear(goal) || KNOWLEDGE.is_match(&fold(goal)) => {
                     return Some(MemoryCall::Refuse(route, rule))
                 }
                 _ => {}

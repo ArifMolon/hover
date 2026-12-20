@@ -1920,6 +1920,40 @@ async fn a_refused_write_is_saved_nowhere_and_says_where_it_belongs() {
     }
 }
 
+/// R07 review L1: a typed task with a delete verb keeps the route it had
+/// before forget existed (a model decides "lane.model"); the memory slot takes a typed delete only when
+/// the words ask memory, and refuses a notes delete only when the vault,
+/// Obsidian or the note itself is named (story 15's sentences stay refused).
+#[test]
+fn a_typed_task_with_a_delete_verb_keeps_its_route() {
+    for (said, want) in [
+        ("Never mind, forget that and open Safari.", "lane.model"),
+        ("Forget the Wi-Fi network called CafeGuest.", "lane.model"),
+        ("Forget this tab group and close all tabs.", "lane.model"),
+        ("Delete the last paragraph in my notes.", "lane.model"),
+        ("Forget the fact about the old API key.", "memory.forget"),
+        ("Kahve tercihimi hafızadan kaldır.", "memory.forget"),
+        ("Ayşe'yle ilgili kaydı unut.", "memory.forget"),
+        ("Delete the workflow named \"old report\".", "memory.forget"),
+        (
+            "Forget what Honcho knows about my coffee order.",
+            "memory.forget",
+        ),
+        (
+            "Delete the note about Ayşe from my Obsidian vault.",
+            "memory.refuse",
+        ),
+        ("Taslak notumu sil.", "memory.refuse"),
+        (
+            "Bunu günlük nota ekle: API limitini bugün değiştirdik.",
+            "memory.refuse",
+        ),
+    ] {
+        let route = reflexdesk::engine::preview::preview(said, Default::default()).route;
+        assert_eq!(route, want, "{said}");
+    }
+}
+
 /// R06 review I1: a typed "Remember to <task>" is a to-do for the task, not
 /// a fact: it is not saved, and the memory slot does not take it.
 #[tokio::test]
