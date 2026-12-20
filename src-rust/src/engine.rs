@@ -1435,7 +1435,7 @@ impl Runtime {
             .unwrap_or("");
         // The tool and provider facts the interface shows.
         let catalogue = json!({
-            "tools": crate::tools::interface(crate::tools::CATALOGUE, crate::sources::installed()),
+            "tools": crate::tools::interface(crate::tools::CATALOGUE, crate::sources::ready()),
             "providers": providers::execution::published(),
         });
         json!({"catalogue":catalogue,"prefs":p,"executor":p.executor(),"settings_id":signature(&p),"keys":k.status(),"sources":k.sources(),"router_key":k.present("openrouter"),"mode":*self.mode.lock().unwrap(),"state":self.lock.state(),

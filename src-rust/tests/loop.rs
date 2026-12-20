@@ -218,6 +218,8 @@ struct Lab {
 }
 impl Lab {
     fn new(win: TestWindow, delay: u64, escalate: bool) -> Self {
+        // Never start the MCP servers this computer lists.
+        reflexdesk::sources::use_none();
         let temp = tempfile::tempdir().unwrap();
         let d = Arc::new(win);
         let b = Arc::new(Decisions {

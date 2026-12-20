@@ -11,6 +11,7 @@
 //!
 //! Only native voice sessions (Gemini Live and Fish Realtime) see source
 //! tools. Duplex, the Fish agent and the MCP server keep the catalogue only.
+pub mod mcp_client;
 pub mod orca;
 use crate::{guard, guard::Redactor, model::short};
 use anyhow::{ensure, Context, Result};
@@ -107,13 +108,17 @@ impl Sources {
         Self::new(vec![])
     }
     /// The sources found on this computer. Orca is on when an `orca`
-    /// executable is found.
+    /// executable is found; then come the MCP servers the user lists in
+    /// the app data folder, each given at most a few seconds to start.
     pub fn discover() -> Self {
-        let list: Vec<Box<dyn Source>> = orca::Orca::discover()
-            .into_iter()
-            .map(|o| Box::new(o) as Box<dyn Source>)
-            .collect();
-        Self::new(list)
+        let orca = orca::Orca::discover().map(|o| Box::new(o) as Box<dyn Source>);
+        let mcp = mcp_client::discover(
+            &crate::settings::data_dir().join(mcp_client::FILE),
+            mcp_client::Limits::default(),
+        )
+        .into_iter()
+        .map(|s| Box::new(s) as Box<dyn Source>);
+        Self::new(orca.into_iter().chain(mcp).collect())
     }
     /// The tools a native voice session sees.
     pub fn tools(&self) -> impl Iterator<Item = &SourceTool> {
@@ -180,15 +185,52 @@ impl Sources {
     }
 }
 
-/// The sources this process found. Discovery runs once, on first use.
+static SOURCES: OnceLock<Sources> = OnceLock::new();
 /// Unit tests see none, so no test depends on what this computer has.
-pub fn installed() -> &'static Sources {
-    static SOURCES: OnceLock<Sources> = OnceLock::new();
-    SOURCES.get_or_init(if cfg!(test) {
-        Sources::none
+fn find() -> Sources {
+    if cfg!(test) {
+        Sources::none()
     } else {
-        Sources::discover
-    })
+        Sources::discover()
+    }
+}
+/// The sources this process found. Discovery runs once, on first use,
+/// and this waits for it.
+pub fn installed() -> &'static Sources {
+    SOURCES.get_or_init(find)
+}
+/// The sources if discovery is done, else none. Never waits: the
+/// interface renders before the MCP servers answer.
+pub fn ready() -> &'static Sources {
+    ready_in(&SOURCES)
+}
+/// Start discovery on its own thread; `done` runs when it is over.
+pub fn warm_up(done: impl FnOnce() + Send + 'static) {
+    warm_in(&SOURCES, find, done)
+}
+/// Use no sources in this process. For integration tests, which build
+/// the library without `cfg(test)` and must not start this computer's
+/// MCP servers. False when discovery already ran.
+#[doc(hidden)]
+pub fn use_none() -> bool {
+    SOURCES.set(Sources::none()).is_ok()
+}
+fn ready_in(cell: &'static OnceLock<Sources>) -> &'static Sources {
+    static NONE: OnceLock<Sources> = OnceLock::new();
+    cell.get()
+        .unwrap_or_else(|| NONE.get_or_init(Sources::none))
+}
+fn warm_in(
+    cell: &'static OnceLock<Sources>,
+    find: fn() -> Sources,
+    done: impl FnOnce() + Send + 'static,
+) {
+    let _ = std::thread::Builder::new()
+        .name("sources".into())
+        .spawn(move || {
+            cell.get_or_init(find);
+            done();
+        });
 }
 
 /// Redacted text with these exact values left as they are.
@@ -436,6 +478,26 @@ mod tests {
         let list =
             vec![fake(vec![tool("look", false), tool("send", true)], json!({})) as Box<dyn Source>];
         assert_eq!(names(&Sources::new(list)), ["look", "send"]);
+    }
+
+    #[test]
+    fn ready_never_waits_and_the_warm_up_says_when_discovery_is_done() {
+        static CELL: OnceLock<Sources> = OnceLock::new();
+        fn slow() -> Sources {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            Sources::new(vec![fake(vec![tool("look", false)], json!({}))])
+        }
+        let (done, finished) = std::sync::mpsc::channel();
+        let start = std::time::Instant::now();
+        warm_in(&CELL, slow, move || done.send(()).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // Discovery is running; ready() answers at once with nothing.
+        assert_eq!(ready_in(&CELL).tools().count(), 0);
+        assert!(start.elapsed() < std::time::Duration::from_millis(400));
+        finished
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(names(ready_in(&CELL)), ["look"]);
     }
 
     #[test]
