@@ -1599,7 +1599,8 @@ async fn spoken(rt: &Runtime, tool: &str, args: Value, allow: bool) -> (Value, O
     (out.unwrap(), card.map(|c| c.details))
 }
 /// A typed request. Declining the job's own review card ends the job, as
-/// for any desktop step: the reply is then the stop, and nothing is done.
+/// for any desktop step: the reply is then the run's own error, kept under
+/// `error`, and nothing is done.
 async fn typed(rt: &Runtime, said: &str, allow: bool) -> (Value, Option<String>) {
     let (out, card) = tokio::join!(
         rt.run("f1".into(), said.into(), Origin::Local),
@@ -1607,7 +1608,7 @@ async fn typed(rt: &Runtime, said: &str, allow: bool) -> (Value, Option<String>)
     );
     let out = match out {
         Ok(out) => out,
-        Err(e) if !allow => json!({ "message": format!("Nothing was deleted: {e}") }),
+        Err(e) if !allow => json!({ "error": format!("{e:#}") }),
         Err(e) => panic!("{e}"),
     };
     (out, card.map(|c| c.details))
@@ -1736,13 +1737,14 @@ async fn forget_declined_deletes_nothing() {
         assert!(card.is_some(), "{entry}");
         assert_eq!(local_facts(&rt).len(), 2, "{entry}");
         assert_eq!(honcho.bodies().len(), 2, "{entry}");
-        assert!(
-            reply["message"]
-                .as_str()
-                .unwrap()
-                .contains("Nothing was deleted"),
-            "{entry}: {reply}"
-        );
+        // Spoken, the actor says so; typed, the decline ends the run.
+        match entry {
+            "typed" => assert_eq!(reply, json!({ "error": "Stopped" })),
+            _ => {
+                assert_eq!(reply["message"], "Nothing was deleted.");
+                assert_eq!(reply["deleted"], 0);
+            }
+        }
     }
     let said = "Delete the workflow named \"old report\".";
     for allow in [true, false] {
@@ -1753,14 +1755,11 @@ async fn forget_declined_deletes_nothing() {
         assert_eq!(route, "memory.forget");
         if allow {
             assert_eq!(reply["route"], "memory.forget");
-        }
-        let message = reply["message"].as_str().unwrap();
-        let want = if allow {
-            "not supported yet"
+            let message = reply["message"].as_str().unwrap();
+            assert!(message.contains("not supported yet"), "{message}");
         } else {
-            "Nothing was deleted"
-        };
-        assert!(message.contains(want), "{allow}: {message}");
+            assert_eq!(reply, json!({ "error": "Stopped" }));
+        }
     }
 }
 
