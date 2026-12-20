@@ -33,6 +33,12 @@ Hover finds the button, checks the action and shows you what changed.</p>
 
 Hover is an [open-source](LICENSE) assistant that floats above your apps. Use it to open tabs, click controls, type, research a topic or make an image. You can use an existing subscription, connect an API or run a model on your computer.
 
+## Sohi
+
+<p align="center"><img src="docs/img/sohi.jpeg" width="520" alt="The Sohi icon."></p>
+
+This fork ships as Sohi, Semroi's AI agent. Build it on macOS with `scripts/build-macos-app.sh --pack sohi`.
+
 ## Quick start
 
 **Start on macOS 14 or later** for desktop control. Windows is experimental. Linux has no desktop control yet. [Compare platforms](#status-at-a-glance).
