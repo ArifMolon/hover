@@ -14,6 +14,8 @@ import {
   voices,
   googleVoice,
   providers,
+  providerShort,
+  readCatalogue,
   executionChoice,
   modeName,
   routeNote,
@@ -661,15 +663,7 @@ function renderStatus() {
     const title = state.executor || providers[v]
     model.title = 'Execution model · ' + title
     model.querySelector('span').textContent =
-      preset?.[0] ||
-      {
-        gemini: 'Neon',
-        carbon: 'Carbon',
-        codex: state.prefs.codex_model || 'Codex',
-        claude: state.prefs.claude_model || 'Claude',
-      }[v] ||
-      state.prefs[v + '_model'] ||
-      providers[v]
+      preset?.[0] || state.prefs[v + '_model'] || providerShort[v] || providers[v]
     model.querySelector('small').textContent =
       preset?.[1] || { local: 'Local', codex: 'CLI', claude: 'CLI' }[v] || 'API'
     $('.quick-mode span').textContent = mode
@@ -752,6 +746,7 @@ function renderSettings(data) {
     renderFeed()
   }
   state = { ...state, ...data }
+  readCatalogue(data.catalogue)
   const { prefs: p, keys: k, cost } = state
   if (floating) document.body.classList.toggle('native-glass', !!state.native_glass)
   if ('voice_active' in data) connected = !!data.voice_active

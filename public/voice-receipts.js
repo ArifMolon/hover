@@ -1,3 +1,5 @@
+import { toolFace } from './voice-tools.js'
+
 // Model text cannot supply a receipt, an icon or a displayed action name.
 const outcomes = {
   saved: 'Saved to Memory',
@@ -13,17 +15,6 @@ const outcomes = {
   indexed: 'Firecrawl search only · Reviews unconfirmed',
   blocked: 'Store unavailable',
 }
-const names = {
-  save_memory: 'Save to Memory',
-  recall_memory: 'Search Memory',
-  inspect_screen: 'Read screen',
-  run_desktop_task: 'Desktop task',
-  research_with_firecrawl: 'Research',
-  control_app_ui: 'Open panel',
-  control_studio: 'Studio change',
-  generate_image: 'Generate image',
-}
-
 const accessMessages = {
   accessibility: 'Check Accessibility in Desktop setup.',
   input_monitoring: 'Check Input Monitoring in Desktop setup.',
@@ -35,7 +26,7 @@ const accessMessages = {
   tool_input: 'The tool needs corrected arguments.',
 }
 
-export const voiceToolName = (name) => Object.hasOwn(names, name) ? names[name] : 'Tool'
+export const voiceToolName = (name) => toolFace(name)?.label ?? 'Tool'
 
 export function voiceLine(event) {
   if (event.type === 'text' && typeof event.text === 'string' && event.text) {
@@ -67,7 +58,7 @@ export function voiceLine(event) {
     }
   }
   const code = event.receipt
-  const known = typeof code === 'string' && Object.hasOwn(outcomes, code) && Object.hasOwn(names, event.name)
+  const known = typeof code === 'string' && Object.hasOwn(outcomes, code) && !!toolFace(event.name)
   const note = !known || ['preview', 'generated', 'unconfirmed', 'indexed', 'blocked'].includes(code)
   return {
     ...item,

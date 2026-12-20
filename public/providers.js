@@ -1,4 +1,4 @@
-import { $, all, icon, option, select, sw, providers, codexPresets, voices, fireIcon } from './layout.js'
+import { $, all, icon, option, select, sw, providers, codexPresets, voices, fireIcon, providerDescriptions } from './layout.js'
 
 const protocols = {
   chat: 'Chat Completions',
@@ -7,16 +7,6 @@ const protocols = {
   ollama: 'Ollama native',
 }
 const providerNames = { codex: 'ChatGPT', claude: 'Claude', gws: 'Google' }
-const descriptions = {
-  gemini: 'Google AI credits · Shares a key with Decision 2 and Gemini Live.',
-  carbon: 'Google AI credits · Shares a key with Decision 2 and Gemini Live.',
-  codex: 'Uses your ChatGPT subscription through Codex CLI.',
-  claude: 'Uses your selected account through Claude Code.',
-  openai: 'Uses the Responses API with storage disabled.',
-  anthropic: 'Uses the Messages API with your Anthropic key.',
-  local: 'Use Ollama, LM Studio or another model server on this computer.',
-  compatible: 'This HTTPS endpoint receives your requests. Its key is tied to the saved API base.',
-}
 const accounts = ['codex', 'claude']
 const statusLabels = {
   signed_out: 'Sign in to connect',
@@ -172,7 +162,7 @@ export function providerPanel({ current, send, notify, values, changed, probe, p
     $('#voice-info').textContent = voices[$('#voice').value]
     $('#research-info').textContent = locked ? 'Cloud off' : keys.firecrawl ? 'Firecrawl' : 'Connect research'
     $('#budget-line').hidden = !$('#reflex').checked
-    $('#planner-hint').textContent = descriptions[chosen]
+    $('#planner-hint').textContent = providerDescriptions[chosen] || ''
     $('#planner-billing').textContent = accounts.includes(chosen)
       ? 'CLI account'
       : chosen === 'local'
