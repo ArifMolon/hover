@@ -132,8 +132,7 @@ fn write_note(vault: &Path, target: &NotesTarget, text: &str) -> Result<String> 
         "{} is not inside the vault",
         target.folder
     );
-    let stem = slug(&title(text));
-    let stem = if stem.is_empty() { dated() } else { stem };
+    let stem = stem(text);
     for n in 1..100 {
         let name = if n == 1 {
             format!("{stem}.md")
@@ -162,6 +161,27 @@ fn write_note(vault: &Path, target: &NotesTarget, text: &str) -> Result<String> 
         }
     }
     bail!("Too many notes named {stem}")
+}
+
+/// The file name before ".md": the title's slug, the dated name when the
+/// slug is empty, and "Not " before a Windows device name such as `CON`.
+fn stem(text: &str) -> String {
+    let stem = slug(&title(text));
+    if stem.is_empty() {
+        return dated();
+    }
+    let upper = stem.to_uppercase();
+    let device = ["CON", "PRN", "AUX", "NUL"].contains(&upper.as_str())
+        || ["COM", "LPT"].iter().any(|port| {
+            upper
+                .strip_prefix(port)
+                .is_some_and(|n| n.chars().count() == 1 && "123456789¹²³".contains(n))
+        });
+    if device {
+        format!("Not {stem}")
+    } else {
+        stem
+    }
 }
 
 /// A first `# ` line, else the first words of the first line.
@@ -685,6 +705,26 @@ mod tests {
         // Decomposed letters (a base and a combining mark) come out whole.
         let nfd = title("# C\u{327}al\u{131}s\u{327}ma plan\u{131}\nx");
         assert_eq!(slug(&nfd), "\u{c7}al\u{131}\u{15f}ma plan\u{131}");
+    }
+
+    #[test]
+    fn a_windows_device_name_is_never_a_note_name() {
+        for (text, name) in [
+            ("# CON\nx", "Not CON"),
+            ("# nul\nx", "Not nul"),
+            ("Aux", "Not Aux"),
+            ("# PRN\nx", "Not PRN"),
+            ("# com1\nx", "Not com1"),
+            ("# LPT9\nx", "Not LPT9"),
+            ("# COM\u{b9}\nx", "Not COM\u{b9}"),
+            ("# CON fig\nx", "CON fig"),
+            ("# COM10\nx", "COM10"),
+            ("# LPT0\nx", "LPT0"),
+            ("# Console\nx", "Console"),
+        ] {
+            assert_eq!(stem(text), name, "{text}");
+        }
+        assert!(stem("!!!").starts_with("Not 20"));
     }
 
     /// A target built in code skips the config's name check; the folder
