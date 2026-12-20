@@ -710,6 +710,16 @@ impl Run<'_> {
             !page.restricted && !guard::private_window(&page.window),
             "Protected browser window excluded"
         );
+        // Link labels of a patient chat page are patient text.
+        ensure!(
+            !engine.patient_gate()
+                || !crate::tenant::patient_window(
+                    &page.window.app,
+                    &page.window.title,
+                    Some(&page.document)
+                ),
+            crate::tenant::WITHHELD
+        );
         engine.event("desktop", json!({"req_id":self.id,"mode":self.mode}));
         let source = web_url(&page.document).context(concat!(
             brand!(),

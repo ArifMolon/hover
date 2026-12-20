@@ -1874,10 +1874,11 @@ fn startup(app: &AppHandle) -> Result<()> {
     let tenant = crate::tenant::Tenant::from_build().map(Arc::new);
     let remote = Remote::default();
     if let Some(tenant) = tenant.clone() {
+        rt.set_tenant(Some(tenant.current().0));
         let (remote, rt) = (remote.clone(), rt.clone());
         tauri::async_runtime::spawn(async move {
             publish_remote(&tenant, &remote, &rt).await;
-            tenant.refresh(&settings::http()).await;
+            rt.refresh_tenant(&tenant).await;
             publish_remote(&tenant, &remote, &rt).await;
         });
     }
