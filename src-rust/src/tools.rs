@@ -1467,7 +1467,11 @@ mod tests {
             .collect();
         assert_eq!(
             irreversible,
-            ["run_desktop_task", "forget_memory", "whatsapp_follow_up_list"]
+            [
+                "run_desktop_task",
+                "forget_memory",
+                "whatsapp_follow_up_list"
+            ]
         );
         let fish_names: Vec<_> = fish(CATALOGUE).iter().map(|t| t["name"].clone()).collect();
         let tuple_names: Vec<_> = TOOLS.iter().map(|t| json!(t.0)).collect();
