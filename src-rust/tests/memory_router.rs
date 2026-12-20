@@ -3327,3 +3327,30 @@ async fn a_model_decided_typed_forget_shows_the_card() {
         }
     }
 }
+
+/// C-L4: a new note keeps the words after "make a note of" or "yeni bir not
+/// oluştur:", so its name is what it is about.
+#[test]
+fn a_note_leaves_its_lead_in_out_of_its_words() {
+    for (said, kept) in [
+        (
+            "Make a note of the rate limit we saw today.",
+            "The rate limit we saw today",
+        ),
+        (
+            "Yeni bir not oluştur: API limiti dakikada 60.",
+            "API limiti dakikada 60",
+        ),
+        ("New note: call the bank", "Call the bank"),
+        (
+            "Jot that into my vault: call the bank.",
+            "Jot that into my vault: call the bank",
+        ),
+    ] {
+        let Verdict::Memory(route, _) = rules(said, &Context::default()) else {
+            panic!("{said}: not memory");
+        };
+        assert_eq!((route.owner, route.op), (Owner::Notes, Op::Write), "{said}");
+        assert_eq!(route.payload, kept, "{said}");
+    }
+}

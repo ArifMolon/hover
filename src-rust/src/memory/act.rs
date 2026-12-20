@@ -56,10 +56,7 @@ fn forget_words(said: &str) -> bool {
 /// "unut" makes it Turkish.
 fn brushed_off(said: &str) -> Option<Lang> {
     static OPENS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"^(?:(?:oh|ok|okay|well|just|never mind|neyse|tamam|boşver)[ ,]+)*(forget|unut)\b",
-        )
-        .unwrap()
+        Regex::new(&format!(r"^{}(forget|unut)\b", super::route::LEAD_IN)).unwrap()
     });
     let folded = fold(said);
     let verb = OPENS.captures(folded.trim_start())?.get(1)?.as_str();
@@ -633,7 +630,7 @@ impl Runtime {
         // Row 60: after the answer, a summary of it goes to the target with
         // no card, and the reply says it was saved or where it fell back.
         // Only the project the words name is answered and summarised.
-        let tr = lang(said) == Lang::Tr;
+        let tr = route.is_some_and(|r| r.lang == Lang::Tr);
         let mut matches = matches;
         let named = |hit: &Hit| project_of(hit).is_some_and(|p| names_project(said, p));
         if matches.iter().any(named) {
@@ -771,7 +768,7 @@ impl Runtime {
         last: Option<&str>,
     ) -> Result<Value> {
         let k = self.secrets();
-        let tr = lang(said) == Lang::Tr;
+        let tr = route.lang == Lang::Tr;
         let back = points_back(&route.payload);
         let text = if back {
             last.unwrap_or_default().trim()

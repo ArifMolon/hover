@@ -188,10 +188,14 @@ impl<'a> Chain<'a> {
             Box::new(MainModel(session)),
         ])
     }
-    /// A voice tool's hint for `op`, then Decision 2. No main model: voice
-    /// must stay fast, and with no answer a recall reads every source.
-    pub fn voice(session: &'a Session<'a>, op: Op) -> Self {
-        Self::new(vec![Box::new(ToolHint(op)), Box::new(Decision2(session))])
+    /// The recall tool's source hint as a read, then Decision 2. No main
+    /// model: voice must stay fast, and with no answer a recall reads every
+    /// source.
+    pub fn voice(session: &'a Session<'a>) -> Self {
+        Self::new(vec![
+            Box::new(ToolHint(Op::Read)),
+            Box::new(Decision2(session)),
+        ])
     }
 }
 
@@ -249,10 +253,7 @@ impl crate::engine::Runtime {
         match route.op {
             Op::Read => self.read_memory(Some(&route), by, said).await.map(Some),
             Op::Write => self.write_memory(&route, by, said, last).await.map(Some),
-            Op::Refuse => {
-                trace::memory(&format!("{} · refuse · {}", route.owner.name(), by.note()));
-                Ok(Some(serde_json::json!({"message":route.refusal})))
-            }
+            Op::Refuse => Ok(Some(self.refuse_memory(&route, by))),
             // Every match goes on the approver's card before anything goes.
             Op::Delete => self.forget_route(&route, by, said, approve).await.map(Some),
         }

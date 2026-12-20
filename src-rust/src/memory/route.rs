@@ -124,7 +124,11 @@ impl Route {
             owner,
             op,
             kind: kind(owner, &folded),
-            payload: payload(text),
+            payload: if owner == Owner::Notes && op == Op::Write {
+                note_words(text)
+            } else {
+                payload(text)
+            },
             also_read: None,
             then_save: None,
             need: None,
@@ -155,8 +159,6 @@ pub enum Verdict {
 pub struct Context<'a> {
     /// Project names the bound folders hold. A named one is project knowledge.
     pub projects: &'a [String],
-    /// The previous result, for "remember this".
-    pub last_result: Option<&'a str>,
     /// The owner a memory entry point already chose (the voice tool's
     /// `source`). A rule overrides it.
     pub hint: Option<Owner>,
@@ -218,19 +220,6 @@ fn unquote(text: &str) -> String {
 pub trait Classifier: Send + Sync {
     fn name(&self) -> &'static str;
     async fn classify(&self, text: &str, ctx: &Context<'_>) -> Option<(Owner, Op)>;
-}
-
-/// A classifier that never answers: rules and the entry point's hint only.
-pub struct NoModel;
-
-#[async_trait]
-impl Classifier for NoModel {
-    fn name(&self) -> &'static str {
-        "none"
-    }
-    async fn classify(&self, _: &str, _: &Context<'_>) -> Option<(Owner, Op)> {
-        None
-    }
 }
 
 /// The route for these words, and who decided it. `None` is not memory.
@@ -343,10 +332,14 @@ static NEGATION: LazyLock<Regex> = LazyLock::new(|| {
 /// "Forget it, just close the window.": a forget whose only object is
 /// "it" or "that" is a figure of speech, not a request to delete.
 static BARE_FORGET: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"^(?:(?:oh|ok|okay|well|just|never mind|neyse|tamam|boşver)[ ,]+)*(?:forget (?:it|that|about it|about that)|unut (?:onu|bunu|şunu|gitsin)|unut)\b\s*(?:[,.;!—–-]|$)",
-    )
+    re(&format!(
+        r"^{LEAD_IN}(?:forget (?:it|that|about it|about that)|unut (?:onu|bunu|şunu|gitsin)|unut)\b\s*(?:[,.;!—–-]|$)"
+    ))
 });
+/// "Oh, never mind, …": filler before a forget that brushes something off.
+/// Shared with the actor's `brushed_off`, so both see the same openings.
+pub(crate) const LEAD_IN: &str =
+    r"(?:(?:oh|ok|okay|well|just|never mind|neyse|tamam|boşver)[ ,]+)*";
 static FORGET: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:forget|unut\w*)\b"));
 static REMOVE: LazyLock<Regex> = LazyLock::new(|| {
     re(
@@ -741,6 +734,23 @@ fn payload(text: &str) -> String {
             .trim_end_matches(['?', '.', '!'])
             .trim()
             .to_owned(),
+    }
+}
+
+/// A new note's words: the request without its "make a note of" or "yeni
+/// bir not oluştur:" lead-in, so the note is named by what it is about.
+fn note_words(text: &str) -> String {
+    static LEAD: LazyLock<Regex> = LazyLock::new(|| {
+        re(concat!(
+            r"(?i)^\s*(?:please |can you |could you )?(?:(?:make|take) a note(?: of| that| about)?|",
+            r"note down|jot down)[,:]?\s+|^\s*(?:yeni (?:bir )?not|new note)\b[^:.!?\n]{0,24}:\s*"
+        ))
+    });
+    let words = payload(&LEAD.replace(text, ""));
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => words,
     }
 }
 

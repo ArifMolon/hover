@@ -1016,7 +1016,7 @@ fn taught<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
 fn recall<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
     use crate::memory::{
         classify::Chain,
-        route::{Context, Op, Owner},
+        route::{Context, Owner},
     };
     Box::pin(async move {
         let projects = rt.sources.projects();
@@ -1033,7 +1033,7 @@ fn recall<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
             p: &p,
             store: &rt.store,
         };
-        let chain = Chain::voice(&session, Op::Read);
+        let chain = Chain::voice(&session);
         rt.handle_memory(r.input, ctx, &chain).await
     })
 }

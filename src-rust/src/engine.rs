@@ -65,12 +65,6 @@ pub(crate) fn stop_request(goal: &str) -> bool {
     )
 }
 
-/// Local memory commands. `Some((true, text))` saves, `Some((false, query))`
-/// recalls. The words are the router's: see `memory::route::command`.
-pub(crate) fn memory_command(goal: &str) -> Option<(bool, &str)> {
-    crate::memory::route::command(goal)
-}
-
 /// What the run path does with memory words. A read, a forget and a
 /// refusal are the router's; a save keeps the old "remember …" command.
 pub(crate) enum MemoryCall<'a> {
@@ -87,8 +81,8 @@ pub(crate) enum MemoryCall<'a> {
 /// `projects` are the bound projects, as the router's context names them.
 pub(crate) fn memory_call<'a>(goal: &'a str, projects: &[String]) -> Option<MemoryCall<'a>> {
     use crate::memory::route::{
-        clear, clear_write, fold, named_sources, policy, rules, this_project, Context, Kind, Op,
-        Owner, Route, Verdict,
+        clear, clear_write, command, fold, named_sources, policy, rules, this_project, Context,
+        Kind, Op, Owner, Route, Verdict,
     };
     // A decision recorded in the project, named without a source name.
     static DECIDED: std::sync::LazyLock<regex::Regex> =
@@ -151,7 +145,7 @@ pub(crate) fn memory_call<'a>(goal: &'a str, projects: &[String]) -> Option<Memo
                 // The old "remember …" command keeps its own save below.
                 Op::Write
                     if clear_write(goal, &route, rule)
-                        && !matches!(memory_command(goal), Some((true, _))) =>
+                        && !matches!(command(goal), Some((true, _))) =>
                 {
                     return Some(MemoryCall::Write(route, rule))
                 }
@@ -160,7 +154,7 @@ pub(crate) fn memory_call<'a>(goal: &'a str, projects: &[String]) -> Option<Memo
         }
         Verdict::Unsure => {}
     }
-    match memory_command(goal)? {
+    match command(goal)? {
         (true, text) => Some(MemoryCall::Save(text)),
         (false, _) => Some(MemoryCall::Read(Route::everywhere(goal), "recall command")),
     }

@@ -972,7 +972,7 @@ async fn no_existing_note_changes_after_all_60_rows() {
         ),
         // The name a row's note would take: it gets a suffix, never replaces this.
         (
-            "my-brain/Sohi/Make a note of the rate limit we.md",
+            "my-brain/Sohi/The rate limit we saw today.md",
             "Written by hand, keep.\n",
         ),
         (
