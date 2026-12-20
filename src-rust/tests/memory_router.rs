@@ -1491,8 +1491,27 @@ async fn decisions(
         } else {
             "conversation"
         };
+        // "düşün": a memory intent below Decision 2's 0.8 bar.
+        let sure = if text.contains("düşün") { 0.4 } else { 0.95 };
+        let intent = if text.contains("düşün") {
+            "recall_fact"
+        } else {
+            intent
+        };
         return axum::Json(json!({"answers":{
-            "intent":choice(&keys, intent, 0.95),
+            "intent":choice(&keys, intent, sure),
+            "needs_frontier_plan":{"type":"noul","noul":0.1,"confidence":0.9}
+        },"usage":usage}));
+    }
+    if !questions["owner"].is_object() {
+        // Any other purpose (the lane router): an answer, not memory.
+        calls.lock().unwrap().push(("other", text.clone()));
+        let lanes: Vec<&str> = questions["execution_lane"]["criteria"]
+            .as_object()
+            .map(|lanes| lanes.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        return axum::Json(json!({"answers":{
+            "execution_lane":choice(&lanes, "voice_answer_only", 0.95),
             "needs_frontier_plan":{"type":"noul","noul":0.1,"confidence":0.9}
         },"usage":usage}));
     }
@@ -1781,4 +1800,33 @@ async fn a_model_knowledge_write_on_the_run_path_is_refused() {
         reply["trace"]["memory"],
         json!(["knowledge · refuse · model decision 2"])
     );
+}
+
+/// Only a sure memory intent sends the words through the chain: a run that
+/// Decision 2 reads as conversation, or as a recall below its 0.8 bar, asks
+/// no memory question and is not answered from memory.
+#[tokio::test]
+async fn only_a_sure_memory_intent_asks_the_chain() {
+    for said in [
+        "Honcho'daki hedeflerimi süsle.",
+        "Honcho'daki hedeflerimi düşün.",
+    ] {
+        let (mut rt, _events, _dir, calls) = runtime_with_models(true);
+        let sources = with_sources(&mut rt);
+        assert!(matches!(rules(said, &Context::default()), Verdict::Unsure));
+        let reply = rt
+            .run(format!("i-{said}"), said.into(), Origin::Local)
+            .await;
+        assert_eq!(calls_for(&calls, "intent", said), 1, "{said}");
+        assert_eq!(calls_for(&calls, "memory", said), 0, "{said}");
+        assert!(asked(&sources).is_empty(), "{said}");
+        if let Ok(reply) = reply {
+            assert!(
+                reply["trace"]["memory"]
+                    .as_array()
+                    .is_none_or(|notes| notes.is_empty()),
+                "{said}: {reply}"
+            );
+        }
+    }
 }

@@ -2051,9 +2051,11 @@ impl Runtime {
             workflow_steps: Vec::new(),
             workflow_uncertain: false,
             workflow_parent: None,
+            // A sure memory intent only: the bar `understand` sets for a rewrite.
             memory_words: understood
                 .as_ref()
                 .filter(|u| matches!(u.intent.as_str(), "remember_fact" | "recall_fact"))
+                .filter(|u| u.confidence >= 0.8)
                 .map(|_| said.to_owned()),
         };
         let ctx = Session {
