@@ -6,8 +6,8 @@
 //! card and deletes only after yes. What policy refuses is said, never
 //! carried out.
 use super::route::{
-    decide, fold, lang, policy, rules, By, Classifier, Context, Kind, Lang, Op, Owner, Route,
-    Verdict,
+    decide, fold, lang, names_project, policy, rules, By, Classifier, Context, Kind, Lang, Need,
+    Op, Owner, Route, Verdict,
 };
 use super::{cut, interleave, Access, Hit, MemorySource};
 use crate::{
@@ -56,10 +56,7 @@ fn forget_words(said: &str) -> bool {
 /// "unut" makes it Turkish.
 fn brushed_off(said: &str) -> Option<Lang> {
     static OPENS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"^(?:(?:oh|ok|okay|well|just|never mind|neyse|tamam|boşver)[ ,]+)*(forget|unut)\b",
-        )
-        .unwrap()
+        Regex::new(&format!(r"^{}(forget|unut)\b", super::route::LEAD_IN)).unwrap()
     });
     let folded = fold(said);
     let verb = OPENS.captures(folded.trim_start())?.get(1)?.as_str();
@@ -235,20 +232,6 @@ fn summary(hits: &[Hit], date: &str) -> Option<String> {
 fn project_of(hit: &Hit) -> Option<&str> {
     let first = hit.body.lines().next()?;
     Some(first.strip_prefix("Project ")?.split_once(": ")?.0)
-}
-
-/// Whether the words name the project: its words, in order, among theirs
-/// ("Proje A'da" names `A` and `Proje A`).
-fn names_project(said: &str, project: &str) -> bool {
-    let words = |text: &str| -> Vec<String> {
-        fold(text)
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(str::to_owned)
-            .collect()
-    };
-    let (said, project) = (words(said), words(project));
-    !project.is_empty() && said.windows(project.len()).any(|w| w == project.as_slice())
 }
 
 /// Today in local time, as `YYYY-MM-DD`.
@@ -568,6 +551,26 @@ impl Runtime {
                 && !guard::injected(query),
             "Sensitive or untrusted text cannot be stored or searched"
         );
+        // Story 6: a project question that names none, with projects
+        // bound, asks which one and reads nothing.
+        if let Some(route) = route.filter(|r| r.need == Some(Need::Project)) {
+            let projects = self.sources.projects();
+            if !projects.is_empty() {
+                crate::trace::memory(&format!(
+                    "{} · read · {} · asked which project",
+                    route.owner.name(),
+                    by.note()
+                ));
+                let ask = if route.lang == Lang::Tr {
+                    "Hangi proje?"
+                } else {
+                    "Which project?"
+                };
+                let (by_kind, by_name) = parts(by);
+                return Ok(json!({"message":format!("{ask} {}", projects.join(", ")),
+                    "route":{"owner":route.owner.name(),"op":"read","by":by_kind,"name":by_name,"need":"project"}}));
+            }
+        }
         let local = self.local_memory(&k, self.preferences().embedding);
         let mut fallback = false;
         let matches = match route.filter(|r| !r.everywhere) {
@@ -627,7 +630,7 @@ impl Runtime {
         // Row 60: after the answer, a summary of it goes to the target with
         // no card, and the reply says it was saved or where it fell back.
         // Only the project the words name is answered and summarised.
-        let tr = lang(said) == Lang::Tr;
+        let tr = route.is_some_and(|r| r.lang == Lang::Tr);
         let mut matches = matches;
         let named = |hit: &Hit| project_of(hit).is_some_and(|p| names_project(said, p));
         if matches.iter().any(named) {
@@ -721,8 +724,13 @@ impl Runtime {
     /// that did not happen (a refusal, nothing to save) is an error whose
     /// message the console shows.
     pub(crate) async fn console_save(&self, said: &str) -> Result<Value> {
+        let projects = self.sources.projects();
+        let ctx = Context {
+            projects: &projects,
+            ..Default::default()
+        };
         let saved = self
-            .save_memory(said, Context::default(), By::Rule("console save"), None)
+            .save_memory(said, ctx, By::Rule("console save"), None)
             .await?;
         ensure!(
             saved["saved"] == true,
@@ -760,7 +768,7 @@ impl Runtime {
         last: Option<&str>,
     ) -> Result<Value> {
         let k = self.secrets();
-        let tr = lang(said) == Lang::Tr;
+        let tr = route.lang == Lang::Tr;
         let back = points_back(&route.payload);
         let text = if back {
             last.unwrap_or_default().trim()

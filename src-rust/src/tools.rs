@@ -1034,9 +1034,10 @@ fn save<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
             Some("fact") => Some(Owner::Local),
             _ => None,
         };
+        let projects = rt.sources.projects();
         let ctx = Context {
+            projects: &projects,
             hint,
-            ..Default::default()
         };
         rt.save_or_forget(r.input, ctx, By::Model("voice tool"), &Confirm(rt))
             .await
@@ -1061,12 +1062,13 @@ fn taught<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
 fn recall<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
     use crate::memory::{
         classify::Chain,
-        route::{Context, Op, Owner},
+        route::{Context, Owner},
     };
     Box::pin(async move {
+        let projects = rt.sources.projects();
         let ctx = Context {
+            projects: &projects,
             hint: r.args["source"].as_str().and_then(Owner::parse),
-            ..Default::default()
         };
         // What the rules leave unsure: the source hint, Decision 2, the main model.
         let (k, p) = (rt.secrets(), rt.preferences());
@@ -1076,7 +1078,7 @@ fn recall<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
             p: &p,
             store: &rt.store,
         };
-        let chain = Chain::voice(&session, Op::Read);
+        let chain = Chain::voice(&session);
         rt.handle_memory(r.input, ctx, &chain).await
     })
 }
