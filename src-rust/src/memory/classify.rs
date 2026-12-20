@@ -4,14 +4,10 @@
 //! The first answer wins; a link that says
 //! "not memory" ends the chain. Policy still runs on every answer, in
 //! `route::decide`.
-use super::route::{fold, Classifier, Context, Op, Owner};
+use super::route::{Classifier, Context, Op, Owner};
 use crate::{decision, engine::Session, providers, trace};
 use async_trait::async_trait;
-use regex::Regex;
-use std::{
-    sync::{LazyLock, Mutex},
-    time::Duration,
-};
+use std::{sync::Mutex, time::Duration};
 
 /// A model's owner and op count only at this confidence or above. Not tuned
 /// on data yet.
@@ -171,31 +167,6 @@ impl Ask for MainModel<'_> {
     }
 }
 
-/// The sources the words name outright. A model may not move the words to
-/// another one.
-fn named(text: &str) -> Vec<Owner> {
-    static NAMES: LazyLock<[(Owner, Regex); 3]> = LazyLock::new(|| {
-        let re = |pattern: &str| Regex::new(pattern).unwrap();
-        [
-            (Owner::Honcho, re(r"\bhoncho")),
-            (
-                Owner::Notes,
-                re(r"\b(?:obsidian|vault\w*|notes\b|notlar\w*|notum\w*)"),
-            ),
-            (
-                Owner::Knowledge,
-                re(r"\b(?:knowledge|glossary\w*|lesson\w*|bundle\w*|okf\b)"),
-            ),
-        ]
-    });
-    let folded = fold(text);
-    NAMES
-        .iter()
-        .filter(|(_, name)| name.is_match(&folded))
-        .map(|(owner, _)| *owner)
-        .collect()
-}
-
 /// Links asked in order until one answers.
 pub struct Chain<'a> {
     links: Vec<Box<dyn Ask + 'a>>,
@@ -217,10 +188,14 @@ impl<'a> Chain<'a> {
             Box::new(MainModel(session)),
         ])
     }
-    /// A voice tool's hint for `op`, then Decision 2. No main model: voice
-    /// must stay fast, and with no answer a recall reads every source.
-    pub fn voice(session: &'a Session<'a>, op: Op) -> Self {
-        Self::new(vec![Box::new(ToolHint(op)), Box::new(Decision2(session))])
+    /// The recall tool's source hint as a read, then Decision 2. No main
+    /// model: voice must stay fast, and with no answer a recall reads every
+    /// source.
+    pub fn voice(session: &'a Session<'a>) -> Self {
+        Self::new(vec![
+            Box::new(ToolHint(Op::Read)),
+            Box::new(Decision2(session)),
+        ])
     }
 }
 
@@ -230,7 +205,9 @@ impl Classifier for Chain<'_> {
         *self.answered.lock().unwrap()
     }
     async fn classify(&self, text: &str, ctx: &Context<'_>) -> Option<(Owner, Op)> {
-        let named = named(text);
+        // The sources the words name outright: a model may not move the
+        // words to another one.
+        let named = super::route::named_sources(text);
         for link in &self.links {
             match link.ask(text, ctx).await {
                 // Another source than the words name: no answer.
@@ -250,17 +227,22 @@ impl Classifier for Chain<'_> {
 impl crate::engine::Runtime {
     /// The run path's words that Decision 2 read as a memory request. When
     /// the rules are unsure of them, Decision 2 and then the main model
-    /// decide; a read or a write is carried out and a refusal is said.
-    /// `None` leaves the request to the run path as before: words the rules
-    /// decide, not memory, or a forget (forgets still go the old way).
+    /// decide; a read or a write is carried out, a refusal is said and a
+    /// forget shows its card on `approve`. `None` leaves the request to the
+    /// run path as before: words the rules decide, or not memory.
     pub(crate) async fn route_unsure(
         &self,
         said: &str,
         session: &Session<'_>,
         last: Option<&str>,
+        approve: &dyn crate::sources::Approve,
     ) -> anyhow::Result<Option<serde_json::Value>> {
         use super::route::{decide, rules, Verdict};
-        let ctx = Context::default();
+        let projects = self.sources.projects();
+        let ctx = Context {
+            projects: &projects,
+            ..Default::default()
+        };
         if !matches!(rules(said, &ctx), Verdict::Unsure) {
             return Ok(None);
         }
@@ -271,11 +253,9 @@ impl crate::engine::Runtime {
         match route.op {
             Op::Read => self.read_memory(Some(&route), by, said).await.map(Some),
             Op::Write => self.write_memory(&route, by, said, last).await.map(Some),
-            Op::Refuse => {
-                trace::memory(&format!("{} · refuse · {}", route.owner.name(), by.note()));
-                Ok(Some(serde_json::json!({"message":route.refusal})))
-            }
-            Op::Delete => Ok(None),
+            Op::Refuse => Ok(Some(self.refuse_memory(&route, by))),
+            // Every match goes on the approver's card before anything goes.
+            Op::Delete => self.forget_route(&route, by, said, approve).await.map(Some),
         }
     }
 }

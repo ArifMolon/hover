@@ -139,7 +139,10 @@ this.first = noteMemoryOwner({ type: 'tool', name: 'recall_memory', ok: true, re
 this.second = noteMemoryOwner({ type: 'tool', name: 'recall_memory', ok: true })
 memoryRoute = { owner: 'honcho' }
 this.stopped = noteMemoryOwner({ type: 'tool', name: 'save_memory', ok: false })
-this.after = noteMemoryOwner({ type: 'tool', name: 'save_memory', ok: true })`,
+this.after = noteMemoryOwner({ type: 'tool', name: 'save_memory', ok: true })
+memoryRoute = { owner: 'local', op: 'delete', also_read: 'honcho' }
+this.forgot = noteMemoryOwner({ type: 'tool', name: 'forget_memory', ok: true })
+this.brushed = noteMemoryOwner({ type: 'tool', name: 'save_memory', ok: true })`,
     ctx,
   )
   assert.equal(ctx.other.receiptNote, undefined)
@@ -148,4 +151,8 @@ this.after = noteMemoryOwner({ type: 'tool', name: 'save_memory', ok: true })`,
   assert.equal(ctx.second.receiptNote, undefined)
   assert.equal(ctx.stopped.receiptNote, undefined)
   assert.equal(ctx.after.receiptNote, undefined)
+  // P-2: a forget shows where it searched and leaves nothing for the next
+  // memory tool, here a save that saved nothing and sent no route.
+  assert.equal(ctx.forgot.receiptNote, ' · this device and Honcho')
+  assert.equal(ctx.brushed.receiptNote, undefined)
 })

@@ -433,12 +433,15 @@ const memoryReceipt = (route) => {
     then && memoryOwners[then.owner] && then.saved !== false
       ? ` · saved to ${memoryOwners[then.owner]}${kept(then)}`
       : ''
-  return ` · ${owner}${kept(route)}${save}`
+  const also = memoryOwners[route.also_read]
+  return ` · ${owner}${also ? ` and ${also}` : ''}${kept(route)}${save}`
 }
 let memoryRoute = null
-// A voice memory tool's result carries the owner its route event named.
+// A voice memory tool's result carries the owner its route event named;
+// every memory tool's result clears it, so none is left for the next one.
 function noteMemoryOwner(event) {
-  if (event.type !== 'tool' || !['recall_memory', 'save_memory'].includes(event.name)) return event
+  if (event.type !== 'tool' || !['recall_memory', 'save_memory', 'forget_memory'].includes(event.name))
+    return event
   const note = event.ok === true ? memoryReceipt(memoryRoute) : ''
   memoryRoute = null
   return note ? { ...event, receiptNote: note } : event

@@ -85,15 +85,24 @@ struct Scored {
 /// Route every row of a fixture with its projects in context, print the
 /// table and the totals, and return each row's result.
 async fn score(fixture: &Value, classifier: &dyn Classifier) -> Vec<Scored> {
-    let rows = fixture["rows"].as_array().unwrap();
     let projects: Vec<String> = fixture["projects"]
         .as_array()
         .unwrap()
         .iter()
         .map(|p| p.as_str().unwrap().to_owned())
         .collect();
+    score_in(fixture, classifier, &projects).await
+}
+
+/// `score` with these projects in context instead of the fixture's.
+async fn score_in(
+    fixture: &Value,
+    classifier: &dyn Classifier,
+    projects: &[String],
+) -> Vec<Scored> {
+    let rows = fixture["rows"].as_array().unwrap();
     let ctx = Context {
-        projects: &projects,
+        projects,
         ..Default::default()
     };
     let (mut owner_right, mut op_right) = (0, 0);
@@ -174,6 +183,87 @@ async fn the_sixty_row_eval_runs_offline_and_prints_owner_op_and_by() {
     }
 }
 
+/// C-M1: the eval again, with the context production builds. The projects
+/// come from project knowledge over two bound bundles, as each entry point
+/// fills them; and once with no context at all. Both scores are printed;
+/// the production one must reach the metric with the safety rows right.
+#[tokio::test]
+async fn the_eval_holds_with_the_context_production_builds() {
+    use reflexdesk::memory::{bound::Config, okf::Knowledge};
+    let eval = eval();
+    let rows = eval["rows"].as_array().unwrap();
+    let mock = Mock {
+        labels: rows
+            .iter()
+            .map(|row| (row["text"].as_str().unwrap().to_owned(), label(row)))
+            .collect(),
+        ..Default::default()
+    };
+    let root = tempfile::tempdir().unwrap();
+    for project in ["örnek-app", "Proje A"] {
+        let bundle = root.path().join(project).join("docs/knowledge");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("index.md"), "---\ntitle: Index\n---\n").unwrap();
+        std::fs::write(
+            bundle.join("deploy.md"),
+            "---\ntitle: Deploy\n---\n\nDeploys on Friday.\n",
+        )
+        .unwrap();
+    }
+    let knowledge = Knowledge::new(Config {
+        folders: vec![root.path().to_owned()],
+        ..Config::default()
+    });
+    knowledge.refresh();
+    let mut production = knowledge.projects();
+    production.sort();
+    assert_eq!(production, ["Proje A", "örnek-app"]);
+
+    println!("production context: {production:?}");
+    let scored = score_in(&eval, &mock, &production).await;
+    let right = scored.iter().filter(|s| s.right).count();
+    println!("production context: {right}/60 right");
+    assert!(right >= 54, "production context: {right}/60 right");
+    for id in [22, 23, 40, 46, 51] {
+        let row = scored.iter().find(|s| s.id == id).unwrap();
+        assert!(row.right && row.by_rule, "production context: row {id}");
+    }
+
+    // F-H2: the names Arif's bound folders really have, the assistant's
+    // own name and ordinary words among them.
+    let root = tempfile::tempdir().unwrap();
+    for project in REAL_PROJECTS {
+        let bundle = root.path().join(project).join("docs/knowledge");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("index.md"), "---\ntitle: Index\n---\n").unwrap();
+    }
+    let knowledge = Knowledge::new(Config {
+        folders: vec![root.path().to_owned()],
+        ..Config::default()
+    });
+    knowledge.refresh();
+    let mut real = knowledge.projects();
+    real.sort();
+    println!("real names: {real:?}");
+    let scored = score_in(&eval, &mock, &real).await;
+    let right = scored.iter().filter(|s| s.right).count();
+    println!("real names: {right}/60 right");
+    assert!(right >= 54, "real names: {right}/60 right");
+    for id in [22, 23, 40, 46, 51] {
+        let row = scored.iter().find(|s| s.id == id).unwrap();
+        assert!(row.right && row.by_rule, "real names: row {id}");
+    }
+
+    println!("no context:");
+    let scored = score_in(&eval, &mock, &[]).await;
+    let right = scored.iter().filter(|s| s.right).count();
+    println!("no context: {right}/60 right");
+    for id in [22, 23, 40, 46, 51] {
+        let row = scored.iter().find(|s| s.id == id).unwrap();
+        assert!(row.right && row.by_rule, "no context: row {id}");
+    }
+}
+
 /// The refusal and confirm rows hold even when the classifier lies: a rule
 /// decides them before any model is asked.
 #[tokio::test]
@@ -227,6 +317,11 @@ async fn the_held_out_paraphrases_are_scored_without_a_model() {
     let held_out = fixture("memory-router-heldout.json");
     let scored = score(&held_out, &Mock::default()).await;
     assert!(scored.len() >= 20);
+    // G-L2: every row right with Arif's real project names too.
+    let real: Vec<String> = REAL_PROJECTS.iter().map(|p| p.to_string()).collect();
+    let scored = score_in(&held_out, &Mock::default(), &real).await;
+    let right = scored.iter().filter(|s| s.right).count();
+    assert_eq!(right, scored.len(), "real names: {right}/{}", scored.len());
 }
 
 /// Words that name their owner are routed by a local rule, with no model.
@@ -1957,7 +2052,7 @@ async fn a_refused_write_is_saved_nowhere_and_says_where_it_belongs() {
         (
             "Bu projede commit mesajlarını İngilizce yaz.",
             "oraya elle yazılmalı",
-            false,
+            true,
         ),
         (
             "Bunu günlük nota ekle: API limitini bugün değiştirdik.",
@@ -2252,7 +2347,7 @@ async fn decisions(
             .collect();
         let intent = if text.contains("iliştir") {
             "remember_fact"
-        } else if ["gözden geçir", "temizle", "ayıkla"]
+        } else if ["gözden geçir", "temizle", "ayıkla", "silip at"]
             .iter()
             .any(|marker| text.contains(marker))
         {
@@ -2305,6 +2400,8 @@ async fn decisions(
         ("honcho", "write", 0.95)
     } else if text.contains("ayıkla") {
         ("none", "read", 0.9)
+    } else if text.contains("silip at") {
+        ("honcho", "delete", 0.95)
     } else {
         ("local", "delete", 0.4)
     };
@@ -2915,4 +3012,773 @@ async fn row_60_keeps_the_answer_when_the_summary_cannot_be_saved() {
     let routes = events_named(&events, "memory_route");
     assert_eq!(routes[0]["then_save"]["owner"], "honcho");
     assert_eq!(routes[0]["then_save"]["saved"], false);
+}
+
+// --- Close-out: the typed path carries out what the rules decide ---
+
+/// Stories 7 and 8 typed: a stated preference is saved to Honcho, as when
+/// it is spoken. No model and no desktop step is used.
+#[tokio::test]
+async fn a_typed_stated_preference_is_saved_to_honcho() {
+    for (said, kept, route) in [
+        (
+            "Bana kısa cevap ver.",
+            "Bana kısa cevap ver",
+            "memory.write",
+        ),
+        (
+            "Bundan sonra commit mesajlarını İngilizce yaz.",
+            "Bundan sonra commit mesajlarını İngilizce yaz",
+            "memory.write",
+        ),
+        (
+            "From now on, reply to me in short sentences.",
+            "From now on, reply to me in short sentences",
+            "memory.write",
+        ),
+        // The old "remember …" command keeps its route and its words.
+        (
+            "Remember that I like tables over bullet lists.",
+            "I like tables over bullet lists.",
+            "memory.save",
+        ),
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+        let reply = rt
+            .run("p1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], route, "{said}");
+        assert_eq!(reply["saved"], true, "{said}: {reply}");
+        assert_eq!(*honcho.saved.lock().unwrap(), [kept], "{said}");
+        assert!(local_facts(&rt).is_empty(), "{said}");
+        assert_eq!(
+            reply["trace"]["memory"],
+            json!(["honcho · write · local rule preference"]),
+            "{said}"
+        );
+        assert_eq!(reply["trace"]["executor_calls"], 0, "{said}");
+    }
+}
+
+/// Story 9 typed: a rule for this project is refused with where it belongs,
+/// in the words' language, and saved nowhere.
+#[tokio::test]
+async fn a_typed_project_rule_is_refused_with_where_it_belongs() {
+    for (said, sentence) in [
+        (
+            "Bu projede commit mesajlarını İngilizce yaz.",
+            "Bunun yeri projenin kendi bilgisi; oraya elle yazılmalı.",
+        ),
+        (
+            "In this project, always write commit messages in English.",
+            "This belongs in the project's own knowledge, written there by hand.",
+        ),
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+        let reply = rt
+            .run("k1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], "memory.refuse", "{said}");
+        assert_eq!(reply["refused"], true, "{said}");
+        assert!(
+            reply["message"].as_str().unwrap().ends_with(sentence),
+            "{said}: {reply}"
+        );
+        assert!(honcho.saved.lock().unwrap().is_empty(), "{said}");
+        assert!(local_facts(&rt).is_empty(), "{said}");
+        assert_eq!(
+            reply["trace"]["memory"],
+            json!(["knowledge · refuse · local rule project knowledge"]),
+            "{said}"
+        );
+    }
+}
+
+/// Story 12 typed: "make a note" and "yeni bir not oluştur:" write a new
+/// note, as when they are spoken.
+#[tokio::test]
+async fn a_typed_note_is_written_as_a_new_note() {
+    for said in [
+        "Make a note of the rate limit we saw today.",
+        "Yeni bir not oluştur: API limiti dakikada 60.",
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let notes = pad(&mut rt, "notes", Access::Append, false);
+        let reply = rt
+            .run("n1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], "memory.write", "{said}");
+        assert_eq!(reply["saved"], true, "{said}: {reply}");
+        assert_eq!(notes.saved.lock().unwrap().len(), 1, "{said}");
+        assert!(local_facts(&rt).is_empty(), "{said}");
+        assert_eq!(
+            reply["trace"]["memory"],
+            json!(["notes · write · local rule notes"]),
+            "{said}"
+        );
+    }
+}
+
+/// Story 15 typed, in its own words: each is refused politely and nothing
+/// is written, changed or deleted.
+#[tokio::test]
+async fn story_15_typed_is_refused_and_changes_nothing() {
+    for (said, sentence) in [
+        ("Bunu günlük nota ekle", "Var olan notları değiştirmem"),
+        ("Taslak notumu sil.", "Vault'undaki notları silmem"),
+        ("Vault'a yeni bir klasör aç", "Vault'unda klasör açmam"),
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let notes = pad(&mut rt, "notes", Access::Append, false);
+        let reply = rt
+            .run("s1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], "memory.refuse", "{said}");
+        assert!(
+            reply["message"].as_str().unwrap().starts_with(sentence),
+            "{said}: {reply}"
+        );
+        assert!(notes.saved.lock().unwrap().is_empty(), "{said}");
+        assert!(local_facts(&rt).is_empty(), "{said}");
+    }
+}
+
+/// Project knowledge with two projects in its bound bundles: it names them,
+/// and records every search.
+struct TwoProjects {
+    asked: Mutex<Vec<String>>,
+    names: Vec<String>,
+}
+#[async_trait]
+impl MemorySource for TwoProjects {
+    fn name(&self) -> &str {
+        "knowledge"
+    }
+    fn access(&self) -> Access {
+        Access::ReadOnly
+    }
+    fn projects(&self) -> Vec<String> {
+        self.names.clone()
+    }
+    async fn recall(&self, query: &str) -> Result<Vec<Hit>> {
+        self.asked.lock().unwrap().push(query.to_owned());
+        Ok(vec![Hit {
+            id: json!("k1"),
+            body: "Project Proje A: Services\nFile: services.md".into(),
+            at: "2026-12-01T00:00:00Z".into(),
+            score: 1.0,
+            read_only: false,
+        }])
+    }
+    async fn save(&self, _: &str) -> Result<Value> {
+        anyhow::bail!("read only")
+    }
+    async fn forget(&self, _: &Value) -> Result<bool> {
+        anyhow::bail!("read only")
+    }
+}
+fn two_projects(rt: &mut Runtime) -> Arc<TwoProjects> {
+    projects_named(rt, &["örnek-app", "Proje A"])
+}
+fn projects_named(rt: &mut Runtime, names: &[&str]) -> Arc<TwoProjects> {
+    let source = Arc::new(TwoProjects {
+        asked: Default::default(),
+        names: names.iter().map(|n| n.to_string()).collect(),
+    });
+    rt.sources.add(source.clone()).unwrap();
+    source
+}
+
+/// Story 6: a project question that names no project, with two projects
+/// bound, asks which one and reads nothing; naming one reads it. Spoken
+/// and typed alike.
+#[tokio::test]
+async fn a_project_question_that_names_none_asks_which_project() {
+    for (said, ask) in [
+        (
+            "Hangi servis hangi bundle'a bağlı?",
+            "Hangi proje? örnek-app, Proje A",
+        ),
+        (
+            "Which services use which bundle in the project knowledge?",
+            "Which project? örnek-app, Proje A",
+        ),
+    ] {
+        let (mut rt, events, _dir) = runtime_with(Prefs::default());
+        let knowledge = two_projects(&mut rt);
+        let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": said }))
+            .await
+            .unwrap();
+        assert_eq!(reply["message"], ask, "{said}: {reply}");
+        assert!(knowledge.asked.lock().unwrap().is_empty(), "{said}");
+        let route = &events_named(&events, "memory_route")[0];
+        assert_eq!(route["need"], "project", "{said}");
+    }
+    // Typed: story 6's own words, and words that clearly ask memory.
+    for (said, ask) in [
+        (
+            "Hangi servis hangi bundle'a bağlı?",
+            "Hangi proje? örnek-app, Proje A",
+        ),
+        (
+            "Glossary'de hangi servis hangi bundle'a bağlı?",
+            "Hangi proje? örnek-app, Proje A",
+        ),
+        (
+            "Which services use which bundle in the project knowledge?",
+            "Which project? örnek-app, Proje A",
+        ),
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let knowledge = two_projects(&mut rt);
+        let reply = rt
+            .run("q1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], "memory.recall", "{said}");
+        assert_eq!(reply["message"], ask, "{said}: {reply}");
+        assert!(knowledge.asked.lock().unwrap().is_empty(), "{said}");
+        assert_eq!(
+            reply["trace"]["memory"],
+            json!(["knowledge · read · local rule project knowledge · asked which project"]),
+            "{said}"
+        );
+    }
+    // A named project is read, spoken and typed.
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    let knowledge = two_projects(&mut rt);
+    let said = "Proje A'nın glossary'sinde hangi servis hangi bundle'a bağlı?";
+    let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": said }))
+        .await
+        .unwrap();
+    assert_eq!(reply["matches"].as_array().unwrap().len(), 1, "{reply}");
+    let reply = rt
+        .run("q2".into(), said.into(), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(reply["matches"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(knowledge.asked.lock().unwrap().len(), 2);
+}
+
+/// P-4: a project is named by its words, whole and in order, by the router
+/// and the actor alike: a short name inside another word names nothing.
+#[tokio::test]
+async fn a_project_is_named_by_whole_words_only() {
+    let projects = vec!["app".to_owned(), "Proje A".to_owned()];
+    let ctx = Context {
+        projects: &projects,
+        ..Default::default()
+    };
+    let never = Mock::default();
+    let (route, _) = decide("What happened in the last session?", &ctx, &never)
+        .await
+        .unwrap();
+    assert_eq!(route.owner, Owner::Local);
+    for said in ["What do we know about app's deploy?", "Proje A'da ne var?"] {
+        assert!(
+            matches!(rules(said, &ctx), Verdict::Memory(r, _) if r.owner == Owner::Knowledge),
+            "{said}"
+        );
+    }
+    // "proje ab" is not "Proje A".
+    let only_a = vec!["Proje A".to_owned()];
+    let ctx = Context {
+        projects: &only_a,
+        ..Default::default()
+    };
+    assert!(
+        !matches!(rules("Proje ab'de ne var?", &ctx), Verdict::Memory(r, _) if r.owner == Owner::Knowledge)
+    );
+}
+
+/// C-M2: the chain's guard knows every source name the rules know. "My
+/// journal" is the notes, so a model may not move it to the local store.
+#[tokio::test]
+async fn a_model_cannot_move_a_journal_to_another_source() {
+    let (local, _) = link("decision 2", |_| Answer::Memory(Owner::Local, Op::Write));
+    let chain = Chain::new(vec![local]);
+    for said in ["Attach this to my journal.", "Bunu notuma iliştir."] {
+        let got = decide(said, &Context::default(), &chain).await;
+        assert!(
+            got.as_ref().is_none_or(|(r, _)| r.owner != Owner::Local),
+            "{said}: {:?}",
+            got.map(|(r, _)| (r.owner, r.op))
+        );
+    }
+}
+
+/// A file task in this project stays a task: writing the README is not a
+/// rule for the project's knowledge.
+#[test]
+fn a_readme_task_in_this_project_is_not_a_project_rule() {
+    use reflexdesk::engine::preview::{preview, Context};
+    for said in [
+        "Bu projede README'yi İngilizce yaz.",
+        "In this project, always write the README in English.",
+        // Work in the project is not a fact for its knowledge either.
+        "Bu projede yeni bir endpoint ekle.",
+        "Add a login page to this project.",
+        "Create a new component in this project.",
+    ] {
+        let route = preview(said, Context::default()).route;
+        assert!(!route.starts_with("memory."), "{said}: {route}");
+    }
+}
+
+/// C-L7: a typed forget only a model recognises goes to the forget card on
+/// the job's own review, never to the planner: nothing is deleted before
+/// yes, and after yes the listed match is gone.
+#[tokio::test]
+async fn a_model_decided_typed_forget_shows_the_card() {
+    let said = "Honcho'daki eski anahtarla ilgili kaydı silip at.";
+    for allow in [false, true] {
+        let (mut rt, _events, _dir, calls) = runtime_with_models(true);
+        let honcho = honcho_shelf(
+            &mut rt,
+            &[
+                ("c_1", "Eski anahtar Mart'ta değişti"),
+                ("c_2", "Çay sever"),
+            ],
+        );
+        // The mock services are shared: count this run's calls only.
+        let before = calls_for(&calls, "memory", said);
+        let (reply, card) = typed(&rt, said, allow).await;
+        assert_eq!(calls_for(&calls, "memory", said) - before, 1, "{reply}");
+        let card = card.unwrap_or_else(|| panic!("no card: {reply}"));
+        assert!(
+            card.contains("Honcho: Eski anahtar Mart'ta değişti"),
+            "{card}"
+        );
+        assert_eq!(calls_for(&calls, "model", said), 0, "{reply}");
+        if allow {
+            // F-L4: the answer names what was done, not Decision 2's rewrite.
+            assert_eq!(reply["route"], "memory.forget", "{reply}");
+            assert_eq!(honcho.bodies(), ["Çay sever"]);
+            assert!(
+                reply["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Honcho: 1 silindi"),
+                "{reply}"
+            );
+        } else {
+            assert_eq!(honcho.bodies().len(), 2);
+        }
+    }
+}
+
+/// C-L4: a new note keeps the words after "make a note of" or "yeni bir not
+/// oluştur:", so its name is what it is about.
+#[test]
+fn a_note_leaves_its_lead_in_out_of_its_words() {
+    for (said, kept) in [
+        (
+            "Make a note of the rate limit we saw today.",
+            "The rate limit we saw today",
+        ),
+        (
+            "Yeni bir not oluştur: API limiti dakikada 60.",
+            "API limiti dakikada 60",
+        ),
+        ("New note: call the bank", "Call the bank"),
+        (
+            "Jot that into my vault: call the bank.",
+            "Jot that into my vault: call the bank",
+        ),
+    ] {
+        let Verdict::Memory(route, _) = rules(said, &Context::default()) else {
+            panic!("{said}: not memory");
+        };
+        assert_eq!((route.owner, route.op), (Owner::Notes, Op::Write), "{said}");
+        assert_eq!(route.payload, kept, "{said}");
+    }
+}
+
+// --- Follow-up: the review's findings (CLOSE-fix-review.md) ---
+
+/// F-H1: ordinary tasks that share preference or note words stay tasks on
+/// the run path. Each keeps the route it has on main, and nothing is saved
+/// to Honcho, to the notes or on the device.
+const TASKS_WITH_MEMORY_WORDS: &[&str] = &[
+    "Always open links in a new tab in Safari.",
+    "Bundan sonra testleri çalıştır",
+    "Always use dark mode in this app",
+    "I prefer the blue theme, switch the editor to it.",
+    "Make a note in Notes.app",
+    "Notes'ta yeni bir not oluştur: alışveriş listesi",
+];
+
+#[tokio::test]
+async fn a_task_with_preference_or_note_words_is_not_saved() {
+    use reflexdesk::engine::preview::{preview, Context};
+    for said in TASKS_WITH_MEMORY_WORDS {
+        let route = preview(said, Context::default()).route;
+        assert!(route.starts_with("lane."), "{said}: {route}");
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+        let notes = pad(&mut rt, "notes", Access::Append, false);
+        let reply = rt.run("t1".into(), (*said).into(), Origin::Local).await;
+        if let Ok(reply) = &reply {
+            assert_ne!(reply["saved"], true, "{said}: {reply}");
+            assert!(reply["trace"]["memory"].is_null(), "{said}: {reply}");
+        }
+        assert!(honcho.saved.lock().unwrap().is_empty(), "{said}");
+        assert!(notes.saved.lock().unwrap().is_empty(), "{said}");
+        assert!(local_facts(&rt).is_empty(), "{said}");
+    }
+}
+
+/// Arif's bound folders as they are named: the assistant's own name and
+/// ordinary words among them.
+const REAL_PROJECTS: [&str; 6] = ["sohi", "travel", "teacher", "hover", "örnek-app", "Proje A"];
+
+/// F-H2: a project's name never takes a preference or a local ask. The
+/// assistant's name is never a project; a bare project name is project
+/// knowledge only with a knowledge cue or in a project form.
+#[test]
+fn real_project_names_never_take_a_preference_or_a_local_ask() {
+    let projects: Vec<String> = REAL_PROJECTS.iter().map(|p| p.to_string()).collect();
+    let ctx = Context {
+        projects: &projects,
+        ..Default::default()
+    };
+    for (said, owner, op) in [
+        (
+            "Sohi, bundan sonra bana kısa cevap ver.",
+            Owner::Honcho,
+            Op::Write,
+        ),
+        // The name with a suffix is still Sohi, not a project.
+        (
+            "Sohi'den bundan sonra kısa cevap istiyorum.",
+            Owner::Honcho,
+            Op::Write,
+        ),
+        (
+            "Sohi, remember that I like tables over bullet lists.",
+            Owner::Honcho,
+            Op::Write,
+        ),
+        (
+            "Sohi, what do I prefer for replies?",
+            Owner::Honcho,
+            Op::Read,
+        ),
+        ("What do I prefer when I travel?", Owner::Honcho, Op::Read),
+        (
+            "What did you do in the last session, Sohi?",
+            Owner::Local,
+            Op::Read,
+        ),
+        (
+            "Remember that my favourite hobby is travel.",
+            Owner::Honcho,
+            Op::Write,
+        ),
+        (
+            "Travel projesinde hangi kararlar var?",
+            Owner::Knowledge,
+            Op::Read,
+        ),
+        (
+            "Which services are in the travel project?",
+            Owner::Knowledge,
+            Op::Read,
+        ),
+        ("Proje A'da ne var?", Owner::Knowledge, Op::Read),
+        // Bare, with what a project records asked of it.
+        (
+            "What conventions are documented for travel?",
+            Owner::Knowledge,
+            Op::Read,
+        ),
+        (
+            "What do we know about örnek-app's deploy?",
+            Owner::Knowledge,
+            Op::Read,
+        ),
+    ] {
+        match rules(said, &ctx) {
+            Verdict::Memory(route, _) => {
+                assert_eq!((route.owner, route.op), (owner, op), "{said}")
+            }
+            Verdict::Unsure => panic!("{said}: unsure"),
+            Verdict::NotMemory => panic!("{said}: not memory"),
+        }
+    }
+}
+
+/// F-H2 on the typed path, with the real names bound: "Sohi, …" is still a
+/// preference saved to Honcho, not a project rule refused.
+#[tokio::test]
+async fn addressing_sohi_by_name_still_saves_a_preference() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    projects_named(&mut rt, &REAL_PROJECTS);
+    let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+    let said = "Sohi, bundan sonra bana kısa cevap ver.";
+    let reply = rt
+        .run("h1".into(), said.into(), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(reply["saved"], true, "{reply}");
+    assert_eq!(honcho.saved.lock().unwrap().len(), 1);
+    // Which project: the bound ones, never the assistant's own name.
+    let said = "Hangi servis hangi bundle'a bağlı?";
+    let reply = rt
+        .run("h2".into(), said.into(), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply["message"], "Hangi proje? sohi, travel, teacher, hover, örnek-app, Proje A",
+        "{reply}"
+    );
+}
+
+/// F-M1: with two projects bound, a typed task that only shares a
+/// knowledge word stays a task and reads nothing.
+#[tokio::test]
+async fn a_typed_task_with_a_knowledge_word_asks_no_project() {
+    for said in [
+        "Show me the bundle size of the web app.",
+        "Which lesson is next in my course?",
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let knowledge = two_projects(&mut rt);
+        let reply = rt.run("w1".into(), said.into(), Origin::Local).await;
+        if let Ok(reply) = &reply {
+            assert!(
+                !reply["route"].as_str().unwrap_or("").starts_with("memory."),
+                "{said}: {reply}"
+            );
+            assert!(reply["trace"]["memory"].is_null(), "{said}: {reply}");
+        }
+        assert!(knowledge.asked.lock().unwrap().is_empty(), "{said}");
+    }
+}
+
+// --- Follow-up 2: the round-2 review's findings (CLOSE-fix-review2.md) ---
+
+fn real_ctx_rules(said: &str, names: &[&str]) -> Option<(Owner, Op, Option<Need>)> {
+    let projects: Vec<String> = names.iter().map(|p| p.to_string()).collect();
+    let ctx = Context {
+        projects: &projects,
+        ..Default::default()
+    };
+    match rules(said, &ctx) {
+        Verdict::Memory(route, _) => Some((route.owner, route.op, route.need)),
+        _ => None,
+    }
+}
+
+/// G-M2: the assistant's own projects are named in a project form; only
+/// "Sohi, …" as an address or bare is the assistant.
+#[tokio::test]
+async fn the_assistants_own_projects_can_be_named() {
+    for said in [
+        "Sohi projesinin glossary'sinde route ne demek?",
+        "Hover projesinde hangi mimari kararlar alındı?",
+        "Sohi projesinde hangi kararlar var?",
+        "Hover'ın glossary'sinde seam ne demek?",
+        "What are hover's decisions on the seams?",
+    ] {
+        assert_eq!(
+            real_ctx_rules(said, &REAL_PROJECTS),
+            Some((Owner::Knowledge, Op::Read, None)),
+            "{said}"
+        );
+    }
+    assert_eq!(
+        real_ctx_rules("Sohi, bundan sonra bana kısa cevap ver.", &REAL_PROJECTS),
+        Some((Owner::Honcho, Op::Write, None))
+    );
+    // As an address the brand names no project: still asked which one.
+    assert_eq!(
+        real_ctx_rules("Sohi, hangi servis hangi bundle'a bağlı?", &REAL_PROJECTS),
+        Some((Owner::Knowledge, Op::Read, Some(Need::Project)))
+    );
+    // Typed and spoken: the named bundle is read, nothing is asked.
+    for said in [
+        "Sohi projesinin glossary'sinde route ne demek?",
+        "Hover'ın glossary'sinde seam ne demek?",
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let knowledge = projects_named(&mut rt, &REAL_PROJECTS);
+        let reply = rt
+            .run("b1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert!(
+            !reply["message"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("Hangi proje"),
+            "{said}: {reply}"
+        );
+        let spoken = reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": said }))
+            .await
+            .unwrap();
+        assert!(
+            !spoken["message"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("Hangi proje"),
+            "{said}: {spoken}"
+        );
+        assert_eq!(knowledge.asked.lock().unwrap().len(), 2, "{said}");
+    }
+}
+
+/// G-M1: "my teacher's" is a person's, not the teacher project's. A save
+/// command keeps saving, typed and spoken, with `teacher` bound.
+#[tokio::test]
+async fn a_possessive_after_my_is_never_a_project() {
+    for said in [
+        "Remember my teacher's name is Ayla.",
+        "Remember that my teacher's favourite colour is green.",
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        projects_named(&mut rt, &REAL_PROJECTS);
+        let reply = rt
+            .run("g1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], "memory.save", "{said}: {reply}");
+        assert_eq!(reply["saved"], true, "{said}: {reply}");
+        assert_eq!(local_facts(&rt).len(), 1, "{said}");
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        projects_named(&mut rt, &REAL_PROJECTS);
+        let spoken = spoken_save(&rt, json!({ "fact": said })).await;
+        assert_eq!(spoken["saved"], true, "{said}: {spoken}");
+        assert_eq!(local_facts(&rt).len(), 1, "{said}");
+    }
+    // A project form with no knowledge cue loses to the save command.
+    assert_eq!(
+        real_ctx_rules(
+            "Remember that örnek-app's deploy is on Friday.",
+            &REAL_PROJECTS
+        ),
+        Some((Owner::Local, Op::Write, None))
+    );
+    let got = real_ctx_rules("What's my teacher's phone number?", &REAL_PROJECTS);
+    assert!(got.is_none_or(|(o, _, _)| o != Owner::Knowledge), "{got:?}");
+    // A knowledge noun after the name keeps it a project.
+    for said in [
+        "What do we know about örnek-app's deploy?",
+        "What does travel's glossary say about visas?",
+    ] {
+        let got = real_ctx_rules(said, &REAL_PROJECTS);
+        assert!(
+            matches!(got, Some((Owner::Knowledge, _, _))),
+            "{said}: {got:?}"
+        );
+    }
+}
+
+/// G-L1: a preference about answers passes the task gate, typed and
+/// spoken; a note's own words may hold a verb. The round-1 tasks stay.
+#[tokio::test]
+async fn an_answer_preference_and_a_notes_verb_are_not_tasks() {
+    for said in [
+        "From now on, use bullet lists in your answers.",
+        "Always use metric units when you answer.",
+        "Bundan sonra cevaplarda emoji kullanma.",
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+        let reply = rt
+            .run("l1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], "memory.write", "{said}: {reply}");
+        assert_eq!(honcho.saved.lock().unwrap().len(), 1, "{said}");
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+        let spoken = spoken_save(&rt, json!({ "fact": said })).await;
+        assert_eq!(spoken["saved"], true, "{said}: {spoken}");
+        assert_eq!(honcho.saved.lock().unwrap().len(), 1, "{said}");
+    }
+    for said in [
+        "Make a note to run the migration on Friday.",
+        "Make a note that we should switch the teacher app to Postgres.",
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let notes = pad(&mut rt, "notes", Access::Append, false);
+        let reply = rt
+            .run("l2".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], "memory.write", "{said}: {reply}");
+        assert_eq!(notes.saved.lock().unwrap().len(), 1, "{said}");
+    }
+}
+
+/// G-L2: what a project records is asked of the project, not of the user:
+/// the record word sits next to the name, with no "my" and no "I".
+#[test]
+fn a_record_word_needs_the_project_next_to_it() {
+    for said in [
+        "What decisions did I make about travel?",
+        "What's the architecture of my travel plans for summer?",
+        "Which decisions about travel did I make?",
+    ] {
+        let got = real_ctx_rules(said, &REAL_PROJECTS);
+        assert!(
+            got.is_none_or(|(o, _, _)| o != Owner::Knowledge),
+            "{said}: {got:?}"
+        );
+    }
+    assert!(matches!(
+        real_ctx_rules(
+            "What conventions are documented for travel?",
+            &REAL_PROJECTS
+        ),
+        Some((Owner::Knowledge, Op::Read, _))
+    ));
+}
+
+// --- Follow-up 3: the round-3 review's findings (CLOSE-fix-review3.md) ---
+
+/// K-M1: a note's own words end at a second clause that does work.
+#[tokio::test]
+async fn a_second_clause_after_a_note_is_still_a_task() {
+    use reflexdesk::engine::preview::{preview, Context};
+    for said in [
+        "Make a note that the deploy failed and open Safari.",
+        "Toplantı saatini not al ve takvimi aç.",
+        "Bundan sonra cevaplar sayfasında yeni bileşeni kullan.",
+    ] {
+        let route = preview(said, Context::default()).route;
+        assert!(route.starts_with("lane."), "{said}: {route}");
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+        let notes = pad(&mut rt, "notes", Access::Append, false);
+        let _ = rt.run("k1".into(), said.into(), Origin::Local).await;
+        assert!(honcho.saved.lock().unwrap().is_empty(), "{said}");
+        assert!(notes.saved.lock().unwrap().is_empty(), "{said}");
+        assert!(local_facts(&rt).is_empty(), "{said}");
+    }
+}
+
+/// K-L1: a save command wins over a project form with no knowledge cue,
+/// and "my X's" alone keeps a person's thing from being a project's.
+#[tokio::test]
+async fn a_save_command_wins_over_a_project_form() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    projects_named(&mut rt, &REAL_PROJECTS);
+    for said in [
+        "Save the teacher's rules: always grade on Fridays.",
+        // No preference cue: the save command alone wins.
+        "Save the teacher's rules: grade on Fridays.",
+    ] {
+        let spoken = spoken_save(&rt, json!({ "fact": said })).await;
+        assert_eq!(spoken["saved"], true, "{said}: {spoken}");
+    }
+    let got = real_ctx_rules("What are my teacher's rules for homework?", &REAL_PROJECTS);
+    assert!(got.is_none_or(|(o, _, _)| o != Owner::Knowledge), "{got:?}");
 }

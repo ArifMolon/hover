@@ -34,8 +34,10 @@ struct Doc {
     at: String,
 }
 
+/// The concept files, and the projects their bundles are in, in the order
+/// the bundles were found, each once.
 #[derive(Default)]
-pub struct Docs(Vec<Doc>);
+pub struct Docs(Vec<Doc>, Vec<String>);
 
 pub struct Knowledge {
     index: Index<Docs>,
@@ -64,6 +66,11 @@ impl MemorySource for Knowledge {
     }
     fn access(&self) -> Access {
         Access::ReadOnly
+    }
+    /// The projects of the last scan, kept with it: asked on every typed
+    /// request, so it starts no rescan.
+    fn projects(&self) -> Vec<String> {
+        self.index.last().1.clone()
     }
     async fn recall(&self, query: &str) -> Result<Vec<Hit>> {
         Ok(search(&self.index.current().0, query))
@@ -139,13 +146,16 @@ fn describe(doc: &Doc, terms: &[String]) -> String {
 }
 
 fn load(found: &Found) -> Docs {
-    let mut docs = vec![];
+    let (mut docs, mut projects) = (vec![], Vec::<String>::new());
     for bundle in &found.bundles {
         let project = bundle
             .parent()
             .and_then(Path::parent)
             .and_then(Path::file_name)
             .map_or_else(|| "?".into(), |n| n.to_string_lossy().into_owned());
+        if !projects.contains(&project) {
+            projects.push(project.clone());
+        }
         let mut files = vec![];
         collect(bundle, 0, &mut files);
         files.sort();
@@ -155,7 +165,7 @@ fn load(found: &Found) -> Docs {
             }
         }
     }
-    Docs(docs)
+    Docs(docs, projects)
 }
 
 /// Markdown files below a bundle, not its index files and not hidden ones.
@@ -338,6 +348,27 @@ mod tests {
             "shop/docs/knowledge/notes.md",
             "# Loose note\n\nNothing about money.\n",
         );
+    }
+
+    /// The router's project names are the bundles' project folders, each
+    /// once.
+    #[test]
+    fn projects_are_the_bundles_folders_each_once() {
+        let root = tempfile::tempdir().unwrap();
+        bundle(root.path());
+        write(
+            root.path(),
+            "Proje A/docs/knowledge/index.md",
+            "---\ntitle: A\n---\n",
+        );
+        write(
+            root.path(),
+            "Proje A/docs/knowledge/glossary.md",
+            "---\ntitle: Glossary\n---\n\nSeam.\n",
+        );
+        let mut projects = knowledge(root.path()).projects();
+        projects.sort();
+        assert_eq!(projects, ["Proje A", "shop"]);
     }
 
     #[tokio::test]

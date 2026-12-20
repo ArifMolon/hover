@@ -65,60 +65,65 @@ pub(crate) fn stop_request(goal: &str) -> bool {
     )
 }
 
-/// Local memory commands. `Some((true, text))` saves, `Some((false, query))`
-/// recalls. The words are the router's: see `memory::route::command`.
-pub(crate) fn memory_command(goal: &str) -> Option<(bool, &str)> {
-    crate::memory::route::command(goal)
-}
-
 /// What the run path does with memory words. A read, a forget and a
 /// refusal are the router's; a save keeps the old "remember …" command.
 pub(crate) enum MemoryCall<'a> {
     Read(crate::memory::route::Route, &'static str),
     Save(&'a str),
+    /// A write the rules decided, for words that clearly ask memory.
+    Write(crate::memory::route::Route, &'static str),
     /// Shown on the job's own review card before anything is deleted.
     Forget(crate::memory::route::Route, &'static str),
     Refuse(crate::memory::route::Route, &'static str),
 }
 
 /// The run path's memory step, by local rules only: no model is asked.
-pub(crate) fn memory_call(goal: &str) -> Option<MemoryCall<'_>> {
+/// `projects` are the bound projects, as the router's context names them.
+pub(crate) fn memory_call<'a>(goal: &'a str, projects: &[String]) -> Option<MemoryCall<'a>> {
     use crate::memory::route::{
-        clear, fold, policy, rules, Context, Kind, Op, Owner, Route, Verdict,
+        asks_which_project, clear, clear_write, command, fold, named_sources, policy, rules,
+        this_project, Context, Kind, Op, Owner, Route, Verdict,
     };
-    // Project knowledge named by its name, not by "this project": a typed
-    // file task in the project ("Bu projede README'yi yaz") stays a task.
-    static KNOWLEDGE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"\b(?:glossary|lesson|bundle|okf|knowledge|we decided|karar)").unwrap()
-    });
+    // A decision recorded in the project, named without a source name.
+    static DECIDED: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?:we decided|karar)").unwrap());
     // A delete of something Sohi keeps, not of a tab, a network or a file.
     static KEPT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
-            r"\b(?:facts?|memor(?:y|ies)|hafiza\w*|kayd\w*|kayit\w*|honcho\w*|",
+            r"\b(?:facts?|memor(?:y|ies)|hafiza\w*|kayd\w*|kayit\w*|",
             r"what (?:do )?you (?:know|remember))\b"
         ))
         .unwrap()
     });
-    // The vault, or a note itself, as the thing written or deleted; "in my
-    // notes" alone may be any notes app, so the task keeps its lane.
+    // The vault, or a note itself, as the thing written or deleted: narrower
+    // than the notes' source names on purpose, since "in my notes" alone may
+    // be any notes app, so the task keeps its lane.
     static NOTE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\b(?:obsidian|vault\w*|notum\w*|notlarim\w*|nota|notu)\b").unwrap()
     });
     // A memory tool is already asked for memory; a typed request or task is
     // not, so it needs words that clearly ask memory (a memory verb, or a
     // source named as the place to look) before the memory slot takes it.
-    match rules(goal, &Context::default()) {
+    let ctx = Context {
+        projects,
+        ..Default::default()
+    };
+    match rules(goal, &ctx) {
         // "Remember to mute notifications" is a task, not a fact to keep.
         Verdict::NotMemory => return None,
         Verdict::Memory(route, rule) => {
             let route = policy(route);
             match route.op {
-                Op::Read if clear(goal) => return Some(MemoryCall::Read(route, rule)),
+                // Story 6: a project question naming none asks which one.
+                Op::Read if clear(goal) || asks_which_project(goal, &route, &ctx) => {
+                    return Some(MemoryCall::Read(route, rule))
+                }
                 // Nothing is deleted before the card; the words still have to
                 // name what Sohi keeps, so "forget this tab group" stays a task.
                 Op::Delete
                     if clear(goal)
                         || route.kind == Kind::Workflow
+                        || named_sources(goal).contains(&Owner::Honcho)
                         || KEPT.is_match(&fold(goal)) =>
                 {
                     return Some(MemoryCall::Forget(route, rule))
@@ -128,18 +133,45 @@ pub(crate) fn memory_call(goal: &str) -> Option<MemoryCall<'_>> {
                         return Some(MemoryCall::Refuse(route, rule));
                     }
                 }
-                Op::Refuse if clear(goal) || KNOWLEDGE.is_match(&fold(goal)) => {
+                // Project knowledge named by name ("lesson", "glossary"), a
+                // rule for this project ("Bu projede commit … yaz"; not work
+                // in it, "Bu projede endpoint ekle") or a decision:
+                // refused with where it belongs. A file task there ("README")
+                // is the file tools' work and never reaches this.
+                Op::Refuse
+                    if clear(goal)
+                        || named_sources(goal).contains(&Owner::Knowledge)
+                        || this_project(goal) && route.kind == Kind::Preference
+                        || DECIDED.is_match(&fold(goal)) =>
+                {
                     return Some(MemoryCall::Refuse(route, rule))
+                }
+                // The old "remember …" command keeps its own save below.
+                Op::Write
+                    if clear_write(goal, &route, rule)
+                        && !matches!(command(goal), Some((true, _))) =>
+                {
+                    return Some(MemoryCall::Write(route, rule))
                 }
                 _ => {}
             }
         }
         Verdict::Unsure => {}
     }
-    match memory_command(goal)? {
+    match command(goal)? {
         (true, text) => Some(MemoryCall::Save(text)),
         (false, _) => Some(MemoryCall::Read(Route::everywhere(goal), "recall command")),
     }
+}
+
+/// A memory step's reply: the source's route stays in the trace, and the
+/// answer is named by the memory route that was carried out.
+fn handled(mut reply: Value, done: &str) -> Value {
+    if let Some(reply) = reply.as_object_mut() {
+        reply.remove("route");
+        reply.insert("handled_as".into(), json!(done));
+    }
+    reply
 }
 
 /// The job's own review as the memory forget's approver.
@@ -2340,13 +2372,20 @@ impl Runtime {
                 }
             }
         }
+        // A memory step names what it did; the preview had no bound projects
+        // or saw Decision 2's rewrite.
+        let done = output
+            .as_mut()
+            .ok()
+            .and_then(Value::as_object_mut)
+            .and_then(|v| v.remove("handled_as"));
         if origin == Origin::Local {
             let text = match &mut output {
                 Ok(v) => {
                     if v.is_object() {
                         v["via"] = json!(job.via);
                         v["trace"] = record.clone();
-                        v["route"] = json!(seen.route);
+                        v["route"] = done.unwrap_or_else(|| json!(seen.route));
                     }
                     if v["saved"].as_bool() == Some(true) {
                         // A save's sentence says where it went, or that it
@@ -2709,61 +2748,66 @@ impl Run<'_> {
         if goal.eq_ignore_ascii_case("status") {
             return Ok(json!({"message":"Local controls ready","mode":self.mode}));
         }
+        // The bound projects name project knowledge, for MCP's refusal too.
+        let projects = engine.sources.projects();
         if self.origin == Origin::Mcp {
             ensure!(c.p.screen, "Desktop access is off for connected clients");
-            ensure!(memory_call(goal).is_none(), "Memory is local only");
+            ensure!(
+                memory_call(goal, &projects).is_none(),
+                "Memory is local only"
+            );
         }
         // Words Decision 2 read as memory and the rules are unsure of: the
         // router decides on the user's words, not the rewrite.
         if let Some(said) = self.memory_words.as_deref() {
             let last = crate::memory::last_result(&self.planning.prior_turns);
-            if let Some(mut found) = engine.route_unsure(said, c, last).await? {
-                if let Some(found) = found.as_object_mut() {
-                    found.remove("route");
-                }
-                return Ok(found);
+            if let Some(found) = engine.route_unsure(said, c, last, &JobReview(self)).await? {
+                // Named by what was done, not by Decision 2's rewrite.
+                let done = match found["route"]["op"].as_str() {
+                    Some("delete") => "memory.forget",
+                    Some("write") => "memory.write",
+                    Some("refuse") => "memory.refuse",
+                    _ => "memory.recall",
+                };
+                return Ok(handled(found, done));
             }
         }
-        match memory_call(goal) {
+        match memory_call(goal, &projects) {
             Some(MemoryCall::Read(route, rule)) => {
                 let by = crate::memory::route::By::Rule(rule);
-                let mut found = engine.read_memory(Some(&route), by, goal).await?;
+                let found = engine.read_memory(Some(&route), by, goal).await?;
                 // The trace names the source; the reply does not.
-                if let Some(found) = found.as_object_mut() {
-                    found.remove("route");
-                }
-                return Ok(found);
+                return Ok(handled(found, "memory.recall"));
             }
             Some(MemoryCall::Forget(route, rule)) => {
                 let by = crate::memory::route::By::Rule(rule);
-                let mut done = engine
+                let done = engine
                     .forget_route(&route, by, goal, &JobReview(self))
                     .await?;
-                if let Some(done) = done.as_object_mut() {
-                    done.remove("route");
-                }
-                return Ok(done);
+                return Ok(handled(done, "memory.forget"));
             }
             Some(MemoryCall::Refuse(route, rule)) => {
                 let by = crate::memory::route::By::Rule(rule);
-                let mut refused = engine.refuse_memory(&route, by);
-                if let Some(refused) = refused.as_object_mut() {
-                    refused.remove("route");
-                }
-                return Ok(refused);
+                let refused = engine.refuse_memory(&route, by);
+                return Ok(handled(refused, "memory.refuse"));
+            }
+            Some(MemoryCall::Write(route, rule)) => {
+                let by = crate::memory::route::By::Rule(rule);
+                let last = crate::memory::last_result(&self.planning.prior_turns);
+                let saved = engine.write_memory(&route, by, goal, last).await?;
+                return Ok(handled(saved, "memory.write"));
             }
             Some(MemoryCall::Save(_)) => {
                 use crate::memory::route::{By, Context};
                 // "Remember this" saves this chat's last answer.
                 let last = crate::memory::last_result(&self.planning.prior_turns);
                 let by = By::Rule("save command");
-                let mut saved = engine
-                    .save_memory(goal, Context::default(), by, last)
-                    .await?;
-                if let Some(saved) = saved.as_object_mut() {
-                    saved.remove("route");
-                }
-                return Ok(saved);
+                let ctx = Context {
+                    projects: &projects,
+                    ..Default::default()
+                };
+                let saved = engine.save_memory(goal, ctx, by, last).await?;
+                return Ok(handled(saved, "memory.save"));
             }
             None => {}
         }
