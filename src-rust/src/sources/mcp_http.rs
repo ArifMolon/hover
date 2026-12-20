@@ -305,7 +305,7 @@ impl HttpMcp {
                 json!({ "cursor": cursor })
             };
             let page = match self
-                .request("tools/list", params, self.limits.request)
+                .request("tools/list", params, self.limits.request, true)
                 .await?
             {
                 Sent::Answer(Ok(page)) => page,
@@ -351,29 +351,41 @@ impl HttpMcp {
     /// One request in the session, with the kept token. A refused token is
     /// refreshed once and the request sent again: the server ran nothing.
     /// Parallel refusals wait for one refresh and use its token. An ended
-    /// session (404) also ran nothing: a new one is opened and the request
-    /// sent once more.
-    async fn request(&self, method: &str, params: Value, limit: Duration) -> Result<Sent> {
-        for first in [true, false] {
+    /// session (404) also ran nothing: when `reopen`, a new one is opened and
+    /// the request sent once more. A write never is, in case a server that
+    /// does not follow the spec ran it before its 404.
+    async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        limit: Duration,
+        reopen: bool,
+    ) -> Result<Sent> {
+        let (mut reopened, mut refreshed) = (!reopen, false);
+        loop {
             let Some(tokens) = self.tokens() else {
                 return Ok(Sent::Unauthorized);
             };
             let sent = self
                 .in_session(&tokens.access, method, &params, limit)
                 .await;
-            if matches!(sent, Sent::SessionGone) && first {
-                continue;
-            }
-            if matches!(sent, Sent::Unauthorized) && first {
-                let _one = self.refreshing.lock().await;
-                let renewed = self.tokens().is_some_and(|now| now.access != tokens.access);
-                if renewed || self.refresh(tokens).await {
+            match sent {
+                Sent::SessionGone if !reopened => {
+                    reopened = true;
                     continue;
                 }
+                Sent::Unauthorized if !refreshed => {
+                    refreshed = true;
+                    let _one = self.refreshing.lock().await;
+                    let renewed = self.tokens().is_some_and(|now| now.access != tokens.access);
+                    if renewed || self.refresh(tokens).await {
+                        continue;
+                    }
+                }
+                _ => {}
             }
             return Ok(sent);
         }
-        Ok(Sent::Unauthorized)
     }
 
     /// Make the handshake first when there is no session.
@@ -745,29 +757,37 @@ impl Source for HttpMcp {
                 .original(tool)
                 .context("Unknown local tool")?
                 .to_owned();
+            let read_only = {
+                let (tools, originals) = *self.tools.lock().unwrap();
+                tools
+                    .iter()
+                    .zip(originals)
+                    .any(|(t, o)| *o == tool && t.read_only)
+            };
             let params = json!({"name":tool,"arguments":args});
             let name = &self.name;
-            Ok(
-                match self.request("tools/call", params, self.limits.call).await? {
-                    Sent::Answer(Ok(result)) => mcp_client::content(&result),
-                    Sent::Answer(Err(message)) => json!({"error":true,"message":message}),
-                    Sent::Unauthorized => {
-                        self.set_status(AuthStatus::NeedsSignIn);
-                        json!({"error":true,"sign_in":true,"message":format!(
-                            "Not done: the sign-in to {name} has expired. Ask the user to sign in again from the console (Connections)."
-                        )})
-                    }
-                    Sent::Lost => json!({"done":"unknown","message":format!(
-                        "{name} gave no answer in time. It may have done it; it was not sent again."
-                    )}),
-                    Sent::TooLarge => json!({"error":true,"done":"unknown","message":format!(
-                        "{name} sent an answer too large to read, so it was refused. It may have done it; it was not sent again."
-                    )}),
-                    other => {
-                        json!({"error":true,"message":format!("Not done: {}.", self.failed(&other))})
-                    }
-                },
-            )
+            let sent = self
+                .request("tools/call", params, self.limits.call, read_only)
+                .await?;
+            Ok(match sent {
+                Sent::Answer(Ok(result)) => mcp_client::content(&result),
+                Sent::Answer(Err(message)) => json!({"error":true,"message":message}),
+                Sent::Unauthorized => {
+                    self.set_status(AuthStatus::NeedsSignIn);
+                    json!({"error":true,"sign_in":true,"message":format!(
+                        "Not done: the sign-in to {name} has expired. Ask the user to sign in again from the console (Connections)."
+                    )})
+                }
+                Sent::Lost => json!({"done":"unknown","message":format!(
+                    "{name} gave no answer in time. It may have done it; it was not sent again."
+                )}),
+                Sent::TooLarge => json!({"error":true,"done":"unknown","message":format!(
+                    "{name} sent an answer too large to read, so it was refused. It may have done it; it was not sent again."
+                )}),
+                other => {
+                    json!({"error":true,"message":format!("Not done: {}.", self.failed(&other))})
+                }
+            })
         })
     }
 }

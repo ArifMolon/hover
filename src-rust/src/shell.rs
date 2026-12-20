@@ -221,7 +221,9 @@ async fn publish_remote(
     for source in &list {
         let before = source.status();
         if before != AuthStatus::SignedIn {
-            changed |= source.connect().await != before;
+            // The variant, not a refusal's text: a new wording is no new state.
+            let after = source.connect().await;
+            changed |= std::mem::discriminant(&after) != std::mem::discriminant(&before);
         }
     }
     if changed {

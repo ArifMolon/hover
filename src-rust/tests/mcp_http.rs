@@ -68,6 +68,10 @@ async fn mcp(State(f): State<Shared>, headers: HeaderMap, Json(body): Json<Value
     if let Some(given) = given {
         f.bearers.lock().unwrap().push(given.into());
     }
+    let method = body["method"].as_str().unwrap_or_default();
+    if method != "initialize" && std::mem::take(&mut *f.gone.lock().unwrap()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     if given != Some(&bearer) {
         let at = f.meta_at.lock().unwrap().clone().unwrap_or_else(|| {
             format!(
@@ -79,10 +83,6 @@ async fn mcp(State(f): State<Shared>, headers: HeaderMap, Json(body): Json<Value
         return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, meta)]).into_response();
     }
     let id = &body["id"];
-    let method = body["method"].as_str().unwrap_or_default();
-    if method != "initialize" && std::mem::take(&mut *f.gone.lock().unwrap()) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     match method {
         "initialize" => (
             [("mcp-session-id", "session-1")],
@@ -399,6 +399,31 @@ async fn an_ended_session_is_opened_again_and_the_call_sent_once() {
     let out = call(&sources, "panel_leads", json!({"owner":"Ayse"})).await;
     assert_eq!(out["text"], "2 leads for \"Ayse\"", "{out}");
     assert_eq!(*f.calls.lock().unwrap(), ["leads"]);
+}
+
+#[tokio::test]
+async fn an_ended_session_and_an_expired_token_are_both_renewed() {
+    let (f, _source, sources) = signed_in().await;
+    *f.gone.lock().unwrap() = true;
+    *f.valid.lock().unwrap() = "rotated".into();
+    *f.refresh_ok.lock().unwrap() = true;
+    let out = call(&sources, "panel_leads", json!({"owner":"Ayse"})).await;
+    assert_eq!(out["text"], "2 leads for \"Ayse\"", "{out}");
+    assert_eq!(*f.refreshes.lock().unwrap(), 1);
+    assert_eq!(*f.calls.lock().unwrap(), ["leads"]);
+}
+
+#[tokio::test]
+async fn a_write_in_an_ended_session_is_not_sent_again() {
+    let (f, _source, sources) = signed_in().await;
+    *f.gone.lock().unwrap() = true;
+    let args = json!({"lead":"123","text":"Call back on Monday"});
+    let out = call(&sources, "panel_propose_note", args).await;
+    assert_eq!(out["error"], true, "{out}");
+    assert!(f.calls.lock().unwrap().is_empty());
+    // The next call opens a new session.
+    let out = call(&sources, "panel_leads", json!({})).await;
+    assert_eq!(out["text"], "2 leads for null", "{out}");
 }
 
 #[tokio::test]

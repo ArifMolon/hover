@@ -192,6 +192,20 @@ async fn a_revoked_token_drops_the_cached_permissions() {
     );
 }
 
+#[tokio::test]
+async fn a_403_keeps_the_cache() {
+    // A proxy or a misconfigured admin, not a revocation: nothing is wiped.
+    let dir = tempfile::tempdir().unwrap();
+    let reply = ok(document("v-cached"));
+    let t = tenant(&admin(reply.clone()).await, dir.path(), TOKEN);
+    t.refresh(&reqwest::Client::new()).await;
+    *reply.lock().unwrap() = (StatusCode::FORBIDDEN, String::new());
+    let (settings, origin) = t.refresh(&reqwest::Client::new()).await;
+    assert_eq!(settings.issued_at, "v-cached");
+    assert!(matches!(origin, Origin::Cache { .. }), "{origin:?}");
+    assert!(dir.path().join(CACHE).exists());
+}
+
 #[test]
 fn unknown_permission_refused() {
     let mut doc = document("v1");
