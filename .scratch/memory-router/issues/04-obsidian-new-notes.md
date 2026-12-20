@@ -6,7 +6,7 @@
 
 **Owner:** agent
 
-**Status:** ready-for-agent
+**Status:** done (80ac739)
 
 Spec stories: 12, 13, 14, 32, 33. Decision quote (AMB row 37): "A: a new Obsidian note in the default vault's `Sohi` folder (default my-brain, set in memory-sources.json); existing notes are never edited."
 

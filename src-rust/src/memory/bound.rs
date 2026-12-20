@@ -17,6 +17,9 @@ const DEFAULT_FOLDERS: &[&str] = &["~/Projects", "~/Documents/R&D"];
 /// ships its own `memory-sources.json`.
 const DEFAULT_HONCHO: [&str; 3] = ["http://localhost:8000", "hermes", "arif"];
 
+/// Arif's own vault and the folder in it where Sohi writes new notes.
+const DEFAULT_NOTES: [&str; 2] = ["my-brain", "Sohi"];
+
 /// Folders the scanner never opens, besides hidden ones.
 const SKIPPED: &[&str] = &["node_modules", "target", "dist", "build"];
 
@@ -33,6 +36,31 @@ pub struct Config {
     pub exclude: Vec<PathBuf>,
     /// The Honcho memory read as the `honcho` source; `None` is off.
     pub honcho: Option<Honcho>,
+    /// Where new notes are written; `None` keeps the notes read-only.
+    pub notes: Option<NotesTarget>,
+}
+
+/// New notes go into `folder` of the found vault named `vault`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotesTarget {
+    /// The vault's folder name, as found by the scan.
+    pub vault: String,
+    #[serde(default = "sohi")]
+    pub folder: String,
+}
+
+fn sohi() -> String {
+    DEFAULT_NOTES[1].into()
+}
+
+impl NotesTarget {
+    /// Both are one plain, visible folder name.
+    fn usable(&self) -> bool {
+        [&self.vault, &self.folder].iter().all(|name| {
+            !name.trim().is_empty() && !name.starts_with('.') && !name.contains(['/', '\\'])
+        })
+    }
 }
 
 /// Where Sohi reads the user's Honcho memory: the peer's conclusions in one
@@ -65,6 +93,9 @@ struct File {
     /// Missing is `None`; `null` is `Some(None)`, which turns Honcho off.
     #[serde(default, deserialize_with = "present")]
     honcho: Option<Option<Honcho>>,
+    /// Missing is `None`; `null` is `Some(None)`, which turns note writing off.
+    #[serde(default, deserialize_with = "present")]
+    notes: Option<Option<NotesTarget>>,
 }
 
 fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -88,6 +119,7 @@ impl Config {
                 include: vec![],
                 exclude: vec![],
                 honcho: None,
+                notes: None,
             },
             Err(e) => {
                 eprintln!("{FILE}: {e}; no outside folders are read");
@@ -119,6 +151,18 @@ impl Config {
             eprintln!("{FILE}: honcho needs an http(s) url, a workspace and a peer; no outside folders are read");
             return Self::default();
         }
+        let notes = match file.notes {
+            Some(notes) => notes,
+            None if defaults => Some(NotesTarget {
+                vault: DEFAULT_NOTES[0].into(),
+                folder: DEFAULT_NOTES[1].into(),
+            }),
+            None => None,
+        };
+        if notes.as_ref().is_some_and(|n| !n.usable()) {
+            eprintln!("{FILE}: notes needs a vault and a folder that are plain folder names; no outside folders are read");
+            return Self::default();
+        }
         let paths = |list: Vec<String>| -> Vec<PathBuf> {
             list.iter().filter_map(|p| expand(p, home)).collect()
         };
@@ -127,6 +171,7 @@ impl Config {
             include: paths(file.include),
             exclude: paths(file.exclude),
             honcho,
+            notes,
         }
     }
 
@@ -274,6 +319,8 @@ struct State<T> {
     value: Arc<T>,
     built: Option<Instant>,
     busy: bool,
+    /// Bumped by `stale`; a build that saw an older one stays stale.
+    generation: u64,
 }
 
 impl<T: Default + Send + Sync + 'static> Index<T> {
@@ -287,6 +334,7 @@ impl<T: Default + Send + Sync + 'static> Index<T> {
                     value: Arc::default(),
                     built: None,
                     busy: false,
+                    generation: 0,
                 }),
             }),
         }
@@ -307,6 +355,14 @@ impl<T: Default + Send + Sync + 'static> Index<T> {
             }
         }
         state.value.clone()
+    }
+
+    /// Marks the last build stale, so the next reader starts a new one, even
+    /// when a build is running now.
+    pub fn stale(&self) {
+        let mut state = self.inner.state.lock().unwrap();
+        state.built = None;
+        state.generation += 1;
     }
 
     /// Scans and builds now, on this thread.
@@ -332,6 +388,7 @@ impl<T> Drop for Release<'_, T> {
 impl<T> Inner<T> {
     fn refresh(&self) {
         let _release = Release(&self.state);
+        let generation = self.state.lock().unwrap().generation;
         let found = scan(&self.config, self.limits);
         if found.partial {
             eprintln!("Memory folder scan stopped at its time limit");
@@ -339,7 +396,9 @@ impl<T> Inner<T> {
         let value = Arc::new((self.build)(&found));
         let mut state = self.state.lock().unwrap();
         state.value = value;
-        state.built = Some(Instant::now());
+        if state.generation == generation {
+            state.built = Some(Instant::now());
+        }
     }
 }
 
@@ -433,6 +492,75 @@ mod tests {
         ] {
             assert_eq!(config(dir.path(), text), Config::default(), "{text}");
         }
+    }
+
+    fn my_brain() -> Option<NotesTarget> {
+        Some(NotesTarget {
+            vault: "my-brain".into(),
+            folder: "Sohi".into(),
+        })
+    }
+
+    #[test]
+    fn notes_defaults_to_my_brain_sohi() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Path::new("/home/me");
+        // No file: my-brain/Sohi, unless defaults are off.
+        assert_eq!(Config::load(dir.path(), home, true).notes, my_brain());
+        assert_eq!(Config::load(dir.path(), home, false).notes, None);
+        let custom = config(dir.path(), r#"{"notes":{"vault":"work","folder":"Inbox"}}"#);
+        assert_eq!(
+            custom.notes,
+            Some(NotesTarget {
+                vault: "work".into(),
+                folder: "Inbox".into(),
+            })
+        );
+        // The folder alone may be left out.
+        let vault_only = config(dir.path(), r#"{"notes":{"vault":"work"}}"#);
+        assert_eq!(vault_only.notes.unwrap().folder, "Sohi");
+        // A name that is not one plain folder breaks the file.
+        for text in [
+            r#"{"notes":{"vault":"","folder":"Sohi"}}"#,
+            r#"{"notes":{"vault":"a/b","folder":"Sohi"}}"#,
+            r#"{"notes":{"vault":"work","folder":"../x"}}"#,
+            r#"{"notes":{"vault":"work","folder":".hidden"}}"#,
+            r#"{"notes":{"vault":"work","folder":"a/b"}}"#,
+            r#"{"notes":{"vault":"work","folder":" "}}"#,
+            r#"{"notes":{"folder":"Sohi"}}"#,
+            r#"{"notes":{"vault":"work","path":"/x"}}"#,
+            r#"{"notes":"on"}"#,
+        ] {
+            assert_eq!(config(dir.path(), text), Config::default(), "{text}");
+        }
+    }
+
+    #[test]
+    fn old_file_without_notes_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file written before the notes key, with every older key.
+        let old = config(
+            dir.path(),
+            r#"{"folders":["~/Work"],"include":["~/Vault"],"exclude":["~/Work/x"],
+                "honcho":{"url":"http://localhost:8000","workspace":"hermes","peer":"arif"}}"#,
+        );
+        assert_eq!(old.folders, [PathBuf::from("/home/me/Work")]);
+        assert_eq!(old.include, [PathBuf::from("/home/me/Vault")]);
+        assert_eq!(old.exclude, [PathBuf::from("/home/me/Work/x")]);
+        assert!(old.honcho.is_some());
+        assert_eq!(old.notes, my_brain());
+        // Without defaults (an isolated profile) an old file writes no notes.
+        fs::write(dir.path().join(FILE), r#"{"folders":[]}"#).unwrap();
+        assert_eq!(Config::load(dir.path(), Path::new("/h"), false).notes, None);
+    }
+
+    #[test]
+    fn notes_null_turns_writes_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let off = config(dir.path(), r#"{"folders":["~/Work"],"notes":null}"#);
+        assert_eq!(off.notes, None);
+        // Only note writing: the folders are still read.
+        assert_eq!(off.folders, [PathBuf::from("/home/me/Work")]);
     }
 
     #[test]
@@ -566,6 +694,7 @@ mod tests {
                 ],
                 exclude: vec![root.join("three")],
                 honcho: None,
+                notes: None,
             },
             Limits::default(),
         );
@@ -588,6 +717,33 @@ mod tests {
         let found = scan(&config, limits);
         assert!(found.partial);
         assert!(found.bundles.is_empty());
+    }
+
+    #[test]
+    fn a_stale_mark_during_a_build_still_brings_a_new_one() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static BUILDS: AtomicUsize = AtomicUsize::new(0);
+        let build = |_: &Found| {
+            let n = BUILDS.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 2 {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            n
+        };
+        let index = Index::new(Config::default(), Limits::default(), build);
+        assert_eq!(*index.refresh(), 1);
+        // Fresh: no new build.
+        assert_eq!(*index.current(), 1);
+        index.stale();
+        // Starts build 2; marked stale again while it runs.
+        index.current();
+        std::thread::sleep(Duration::from_millis(50));
+        index.stale();
+        let start = Instant::now();
+        while *index.current() < 3 {
+            assert!(start.elapsed() < Duration::from_secs(5), "never rebuilt");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
