@@ -4,7 +4,7 @@
 //! profile that the instructions carry, fetched in the background.
 use super::{bound, Access, Hit, MemorySource};
 use crate::{guard, guard::Redactor, settings};
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -118,7 +118,7 @@ impl MemorySource for Honcho {
         NAME
     }
     fn access(&self) -> Access {
-        Access::ReadOnly
+        Access::ReadWrite
     }
     /// An empty query lists nothing. A server that is down, slow or answers
     /// badly gives no hits and one log line, never an error.
@@ -131,8 +131,27 @@ impl MemorySource for Honcho {
             vec![]
         }))
     }
-    async fn save(&self, _: &str) -> Result<Value> {
-        bail!("Honcho memory is read-only")
+    /// A conclusion the configured peer holds about itself.
+    async fn save(&self, text: &str) -> Result<Value> {
+        let text = text.trim();
+        ensure!(!text.is_empty(), "Nothing to save");
+        let peer = &self.config.peer;
+        let made: Vec<Conclusion> = self
+            .http
+            .post(self.url(&["conclusions"])?)
+            .json(&json!({"conclusions": [
+                {"content": text, "observer_id": peer, "observed_id": peer}
+            ]}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let made = made
+            .into_iter()
+            .next()
+            .context("Honcho made no conclusion")?;
+        Ok(made.id)
     }
     async fn forget(&self, _: &Value) -> Result<bool> {
         bail!("Honcho memory is read-only")
@@ -243,8 +262,8 @@ fn summarize(card: &[String], redactor: &Redactor) -> Option<String> {
     clean.then_some(summary)
 }
 
-/// A local HTTP server that answers every request with one JSON body after
-/// a delay, and keeps each request's first line and body.
+/// A local HTTP server that answers each request with a JSON body after a
+/// delay, and keeps each request's first line and body.
 #[cfg(test)]
 pub(crate) mod fake {
     use std::sync::{Arc, Mutex};
@@ -256,7 +275,35 @@ pub(crate) mod fake {
         pub requests: Arc<Mutex<Vec<(String, String)>>>,
     }
 
+    /// One answer: given to a request whose first line contains `matches`.
+    #[derive(Clone, Copy)]
+    pub(crate) struct Answer {
+        pub matches: &'static str,
+        pub status: u16,
+        pub reply: &'static str,
+        pub delay: Duration,
+    }
+
+    /// Answers every request with `200` and `reply`.
     pub(crate) async fn serve(reply: &'static str, delay: Duration) -> Server {
+        serve_status(200, reply, delay).await
+    }
+
+    /// Answers every request with `status` and `reply`.
+    pub(crate) async fn serve_status(status: u16, reply: &'static str, delay: Duration) -> Server {
+        serve_each(vec![Answer {
+            matches: "",
+            status,
+            reply,
+            delay,
+        }])
+        .await
+    }
+
+    /// Answers each request with the first answer that matches it, and a
+    /// request no answer matches with `404`. A request is kept as soon as
+    /// it is read, before its answer's delay.
+    pub(crate) async fn serve_each(answers: Vec<Answer>) -> Server {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
@@ -264,15 +311,28 @@ pub(crate) mod fake {
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let seen = seen.clone();
+                let answers = answers.clone();
                 tokio::spawn(async move {
                     let Some(request) = read(&mut socket).await else {
                         return;
                     };
+                    let answer = answers
+                        .iter()
+                        .find(|a| request.0.contains(a.matches))
+                        .copied()
+                        .unwrap_or(Answer {
+                            matches: "",
+                            status: 404,
+                            reply: r#"{"detail":"Not Found"}"#,
+                            delay: Duration::ZERO,
+                        });
                     seen.lock().unwrap().push(request);
-                    tokio::time::sleep(delay).await;
+                    tokio::time::sleep(answer.delay).await;
                     let answer = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
-                        reply.len()
+                        "HTTP/1.1 {} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        answer.status,
+                        answer.reply.len(),
+                        answer.reply
                     );
                     let _ = socket.write_all(answer.as_bytes()).await;
                 });
@@ -324,6 +384,12 @@ mod tests {
         {"id":"c_5","content":"five","observer_id":"p","observed_id":"p","created_at":"2026-12-05T10:00:00Z"},
         {"id":"c_6","content":"six","observer_id":"p","observed_id":"p","created_at":"2026-12-06T10:00:00Z"}
     ]"#;
+
+    /// The url of a port nothing listens on.
+    fn down() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    }
 
     fn config(url: &str) -> bound::Honcho {
         bound::Honcho {
@@ -383,16 +449,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_empty_query_asks_nothing_and_writes_are_refused() {
+    async fn an_empty_query_or_save_asks_nothing() {
         let server = fake::serve(SIX, Duration::ZERO).await;
         let honcho = Honcho::new(config(&server.url));
         assert!(honcho.recall("  ").await.unwrap().is_empty());
+        assert!(honcho.save(" \n ").await.is_err());
         assert!(server.requests.lock().unwrap().is_empty());
-        let saved = honcho.save("likes tea").await.unwrap_err();
-        assert_eq!(saved.to_string(), "Honcho memory is read-only");
-        let forgot = honcho.forget(&json!("c_1")).await.unwrap_err();
-        assert_eq!(forgot.to_string(), "Honcho memory is read-only");
-        assert!(server.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_write_is_an_error() {
+        let server = fake::serve_status(500, CREATED, Duration::ZERO).await;
+        let honcho = Honcho::new(config(&server.url));
+        assert!(honcho.save("likes tea").await.is_err());
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
+        let none = fake::serve_status(201, "[]", Duration::ZERO).await;
+        assert!(Honcho::new(config(&none.url))
+            .save("likes tea")
+            .await
+            .is_err());
+        assert!(Honcho::new(config(&down()))
+            .save("likes tea")
+            .await
+            .is_err());
+    }
+
+    const CREATED: &str = r#"[
+        {"id":"c_new","content":"Bana kısa cevap ver.","observer_id":"ayse","observed_id":"ayse","created_at":"2026-12-20T10:00:00Z"}
+    ]"#;
+
+    #[tokio::test]
+    async fn save_posts_for_the_peer() {
+        let server = fake::serve_status(201, CREATED, Duration::ZERO).await;
+        let honcho = Honcho::new(config(&format!("{}/base", server.url)));
+        assert_eq!(honcho.access(), Access::ReadWrite);
+        let id = honcho.save("Bana kısa cevap ver.").await.unwrap();
+        assert_eq!(id, json!("c_new"));
+        let requests = server.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].0,
+            "POST /base/v3/workspaces/my%20space/conclusions HTTP/1.1"
+        );
+        let body: Value = serde_json::from_str(&requests[0].1).unwrap();
+        assert_eq!(
+            body,
+            json!({"conclusions":[{"content":"Bana kısa cevap ver.",
+                   "observer_id":"ayse","observed_id":"ayse"}]})
+        );
     }
 
     const CARD: &str = r#"{"peer_card":[
