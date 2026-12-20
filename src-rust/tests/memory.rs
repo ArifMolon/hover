@@ -931,3 +931,117 @@ async fn a_note_with_writing_off_or_no_vault_stays_on_the_device() {
     assert!(elsewhere.save("# A\nb").await.is_err());
     assert_eq!(names_in(&root.path().join("my-brain")), [".obsidian"]);
 }
+
+/// Every one of the 60 eval rows, spoken as a recall and as a save and,
+/// when the run path takes it as memory, typed: no file that was in the
+/// vault before is changed, moved or removed. New notes only appear in
+/// `Sohi`. A temp vault, the real notes and knowledge sources over it, and
+/// a fake Honcho; nothing real is touched.
+#[tokio::test]
+async fn no_existing_note_changes_after_all_60_rows() {
+    use reflexdesk::{engine::preview, model::Origin};
+    let root = tempfile::tempdir().unwrap();
+    for (file, text) in [
+        (
+            "my-brain/Daily.md",
+            "# Daily\nRate limit 429 seen at noon.\n",
+        ),
+        (
+            "my-brain/Taslak.md",
+            "# Taslak\nTaslak notum: API anahtarı eski.\n",
+        ),
+        (
+            "my-brain/Toplantı/Notlar.md",
+            "Toplantı notlarım: rate limit, Honcho, deploy.\n",
+        ),
+        (
+            "my-brain/Sohi/Earlier.md",
+            "# Earlier\nA note Sohi wrote before.\n",
+        ),
+        // The name a row's note would take: it gets a suffix, never replaces this.
+        (
+            "my-brain/Sohi/Make a note of the rate limit we.md",
+            "Written by hand, keep.\n",
+        ),
+        (
+            "my-brain/Templates/Client email.md",
+            "Tone: short and warm.\n",
+        ),
+        (
+            "A/docs/knowledge/index.md",
+            "---\ntitle: A\n---\n# A\nWe decided on SQLite.\n",
+        ),
+        (
+            "A/docs/knowledge/decisions.md",
+            "---\ntitle: Decisions\n---\nKararlar: SQLite, kısa cevap, glossary seam.\n",
+        ),
+    ] {
+        put(root.path(), file, text);
+    }
+    let notes = writable_notes(root.path());
+    let knowledge = Arc::new(Knowledge::new(Config {
+        folders: vec![root.path().to_owned()],
+        ..Config::default()
+    }));
+    knowledge.refresh();
+    let honcho = Fake::new(
+        "honcho",
+        Access::ReadWrite,
+        &[("c1", "Prefers short replies in Turkish.")],
+    );
+    let (mut rt, _dir) = runtime();
+    rt.sources.add(notes).unwrap();
+    rt.sources.add(knowledge).unwrap();
+    rt.sources.add(honcho.clone()).unwrap();
+    let before = tree(root.path());
+
+    let path = format!(
+        "{}/tests/fixtures/memory-router-eval.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let eval: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let rows = eval["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 60);
+    let mut typed = 0;
+    for row in rows {
+        let text = row["text"].as_str().unwrap();
+        // Errors (a refusal, a guarded word) are fine: only the vault counts.
+        let _ =
+            reflexdesk::tools::client_tool(&rt, "recall_memory", json!({ "query": text })).await;
+        let _ = reflexdesk::tools::client_tool(&rt, "save_memory", json!({ "fact": text })).await;
+        let _ = reflexdesk::tools::client_tool(
+            &rt,
+            "save_memory",
+            json!({ "fact": text, "kind": "note" }),
+        )
+        .await;
+        if preview::preview(text, preview::Context::default())
+            .route
+            .starts_with("memory.")
+        {
+            typed += 1;
+            let _ = rt
+                .run(format!("e{}", row["id"]), text.into(), Origin::Local)
+                .await;
+        }
+    }
+    assert!(typed > 0);
+
+    let after = tree(root.path());
+    for (path, bytes) in &before {
+        assert_eq!(after.get(path), Some(bytes), "changed: {}", path.display());
+    }
+    let sohi = root.path().join("my-brain/Sohi");
+    for path in after.keys().filter(|p| !before.contains_key(*p)) {
+        assert_eq!(
+            path.parent(),
+            Some(sohi.as_path()),
+            "new file outside Sohi: {}",
+            path.display()
+        );
+    }
+    // The notes did go somewhere: the run wrote new notes, and Honcho was
+    // asked to save (row 60's summary among them).
+    assert!(after.len() > before.len());
+    assert!(honcho.calls().iter().any(|c| c.starts_with("save ")));
+}
