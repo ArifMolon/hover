@@ -340,6 +340,13 @@ static NEGATION: LazyLock<Regex> = LazyLock::new(|| {
         r"\b(?:don'?t|do not|never|please don'?t) (?:remember|save|store|record|note|delete|remove|erase)\b|\b(?:kaydetme\w*|hatirlama\b|not alma|silme\b)",
     )
 });
+/// "Forget it, just close the window.": a forget whose only object is
+/// "it" or "that" is a figure of speech, not a request to delete.
+static BARE_FORGET: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:(?:oh|ok|okay|well|just|never mind|neyse|tamam|boşver)[ ,]+)*(?:forget (?:it|that|about it|about that)|unut (?:onu|bunu|şunu|gitsin)|unut)\b\s*(?:[,.;!—–-]|$)",
+    )
+});
 static FORGET: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:forget|unut\w*)\b"));
 static REMOVE: LazyLock<Regex> = LazyLock::new(|| {
     re(
@@ -665,7 +672,11 @@ fn payload(text: &str) -> String {
 pub fn rules(text: &str, ctx: &Context) -> Verdict {
     let folded = unquote(&fold(text));
     let task = REMIND_TO.is_match(&folded) && !PREFERENCE.is_match(&folded);
-    if NEGATION.is_match(&folded) || task || OPEN_APP.is_match(&folded) {
+    if NEGATION.is_match(&folded)
+        || task
+        || OPEN_APP.is_match(&folded)
+        || BARE_FORGET.is_match(folded.trim_start())
+    {
         return Verdict::NotMemory;
     }
     // Files, folders and repos are the file tools' work unless a memory

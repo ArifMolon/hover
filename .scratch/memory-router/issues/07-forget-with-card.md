@@ -6,7 +6,7 @@
 
 **Owner:** agent
 
-**Status:** ready-for-agent
+**Status:** done (04b5c6e)
 
 Spec stories: 18, 19, 20, 21, 23, 36. Decision quote (AMB row 46): "C (Arif's pick, against the recommendation A): search local store and Honcho, show matches, confirm, then delete from both, the Honcho conclusion included."
 

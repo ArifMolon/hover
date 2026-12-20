@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { memoryRow, forgetId, memoryNote, withOwner } from '../public/console.js'
+import { memoryRow, forgetId, memoryNote, withOwner, memorySource, forgetText } from '../public/console.js'
 
 const forgetClass = (html) => html.match(/class="icon-button (forget-[^"]*)"/)?.[1]
 
@@ -15,6 +15,22 @@ test('A read-only hit has no forget button and its text is escaped', () => {
   assert.equal(forgetClass(html), undefined)
   assert(!html.includes('data-action="forget"'))
   assert(html.includes('&lt;b&gt;Project shop&lt;/b&gt;'))
+})
+
+// Story 36: the row and the forget dialog name where the hit lives; a
+// Honcho hit's dialog says it deletes from Honcho, not from this device.
+test('The forget dialog names the source of the hit', () => {
+  assert.equal(memorySource(7), 'This device')
+  assert.equal(memorySource('honcho:c_1-A'), 'Honcho')
+  assert.equal(memorySource('team:x/1.md'), 'team')
+  assert.match(forgetText(7), /from this device/)
+  assert.equal(
+    forgetText('honcho:c_1-A'),
+    'This deletes it from Honcho, which your other assistants share. It cannot be undone.',
+  )
+  assert.match(forgetText('team:x/1.md'), /from team\./)
+  const row = memoryRow({ id: 'honcho:c_1-A', body: 'Prefers tea', at: '' })
+  assert(row.includes('<small>Honcho · '), row)
 })
 
 // app.js cannot load in Node (Tauri and the DOM), so the reply text that

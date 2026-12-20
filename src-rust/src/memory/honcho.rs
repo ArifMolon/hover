@@ -167,7 +167,11 @@ impl MemorySource for Honcho {
         if query.trim().is_empty() {
             return Ok(vec![]);
         }
-        self.query(query).await
+        // The seam turns this into no hits; the log keeps that it failed.
+        // A reqwest error names the URL only, never a key.
+        self.query(query)
+            .await
+            .inspect_err(|e| eprintln!("Honcho recall failed: {e}"))
     }
     /// A conclusion the configured peer holds about itself. A POST that
     /// times out may still land, so one query looks for it before the error
@@ -184,8 +188,24 @@ impl MemorySource for Honcho {
         }
     }
     /// Deletes the conclusion; `false` when Honcho has none with that id.
+    /// A conclusion that is not the configured peer's about itself is
+    /// refused: another assistant's conclusions are not Sohi's to delete.
     async fn forget(&self, id: &Value) -> Result<bool> {
         let id = id.as_str().context("Honcho ids are text")?;
+        let held = self
+            .http
+            .get(self.url(&["conclusions", id])?)
+            .send()
+            .await?;
+        if held.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        let held: Value = held.error_for_status()?.json().await?;
+        let peer = self.config.peer.as_str();
+        ensure!(
+            held["observer_id"] == peer && held["observed_id"] == peer,
+            "This Honcho conclusion is not the configured peer's"
+        );
         let answer = self
             .http
             .delete(self.url(&["conclusions", id])?)
@@ -548,14 +568,37 @@ mod tests {
         );
     }
 
+    /// A conclusion as `GET /conclusions/{id}` gives it, then the DELETE.
+    fn held_by(owner: &'static str) -> Vec<fake::Answer> {
+        vec![
+            fake::Answer {
+                matches: "GET ",
+                status: 200,
+                reply: owner,
+                delay: Duration::ZERO,
+            },
+            fake::Answer {
+                matches: "DELETE ",
+                status: 204,
+                reply: "",
+                delay: Duration::ZERO,
+            },
+        ]
+    }
+    const MINE: &str =
+        r#"{"id":"c_1-A","content":"Prefers tea","observer_id":"ayse","observed_id":"ayse"}"#;
+
     #[tokio::test]
     async fn forget_deletes_by_id() {
-        let server = fake::serve_status(204, "", Duration::ZERO).await;
+        let server = fake::serve_each(held_by(MINE)).await;
         let honcho = Honcho::new(config(&server.url));
         assert!(honcho.forget(&json!("c_1-A")).await.unwrap());
         assert_eq!(
-            server.requests.lock().unwrap()[0].0,
-            "DELETE /v3/workspaces/my%20space/conclusions/c_1-A HTTP/1.1"
+            posts(&server),
+            [
+                "GET /v3/workspaces/my%20space/conclusions/c_1-A HTTP/1.1",
+                "DELETE /v3/workspaces/my%20space/conclusions/c_1-A HTTP/1.1"
+            ]
         );
         let gone = fake::serve_status(404, r#"{"detail":"no"}"#, Duration::ZERO).await;
         assert!(!Honcho::new(config(&gone.url))
@@ -572,6 +615,41 @@ mod tests {
             .await
             .is_err());
         assert!(honcho.forget(&json!(7)).await.is_err());
+    }
+
+    /// R03 review L5: a conclusion another peer holds, or one about another
+    /// peer, is never deleted; only the check is sent.
+    #[tokio::test]
+    async fn forget_refuses_a_conclusion_that_is_not_the_peers() {
+        for other in [
+            r#"{"id":"c_9","content":"x","observer_id":"bot","observed_id":"ayse"}"#,
+            r#"{"id":"c_9","content":"x","observer_id":"ayse","observed_id":"bob"}"#,
+            r#"{"id":"c_9","content":"x"}"#,
+        ] {
+            let server = fake::serve_each(held_by(other)).await;
+            let honcho = Honcho::new(config(&server.url));
+            assert!(honcho.forget(&json!("c_9")).await.is_err(), "{other}");
+            assert_eq!(
+                posts(&server),
+                ["GET /v3/workspaces/my%20space/conclusions/c_9 HTTP/1.1"],
+                "{other}"
+            );
+        }
+    }
+
+    /// R07 review L2: a check that fails is a no: no DELETE is sent, even
+    /// when the failing answer's body looks like the peer's own conclusion.
+    #[tokio::test]
+    async fn forget_sends_no_delete_when_the_check_fails() {
+        let mut answers = held_by(MINE);
+        answers[0].status = 500;
+        let server = fake::serve_each(answers).await;
+        let honcho = Honcho::new(config(&server.url));
+        assert!(honcho.forget(&json!("c_1-A")).await.is_err());
+        assert_eq!(
+            posts(&server),
+            ["GET /v3/workspaces/my%20space/conclusions/c_1-A HTTP/1.1"]
+        );
     }
 
     /// A POST that lands but answers after the save's limit.
@@ -601,8 +679,10 @@ mod tests {
     /// check, so it is not kept a second time on the device.
     #[tokio::test]
     async fn a_timed_out_save_that_landed_is_found_once() {
+        // A longer conclusion that holds the words is not the save.
         let found = r#"[
             {"id":"c_old","content":"Prefers tea","observer_id":"ayse","observed_id":"ayse"},
+            {"id":"c_long","content":"Bana kısa cevap ver. Ama kodu detaylı anlat.","observer_id":"ayse","observed_id":"ayse"},
             {"id":"c_new","content":" Bana kısa cevap ver. ","observer_id":"ayse","observed_id":"ayse"}
         ]"#;
         let server = fake::serve_each(slow_post(found)).await;

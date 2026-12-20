@@ -356,6 +356,24 @@ pub const CATALOGUE: &[Tool] = &[
         mcp: None,
     },
     Tool {
+        name: "forget_memory",
+        display: shows("Forget Memory", "trash"),
+        irreversible: true,
+        // Native only: a Voice tool is also a Fish client tool, which every
+        // Fish library would have to gain first. Other transports forget
+        // through save_memory, which hands "Forget X" to the same card.
+        voice: Some(Voice {
+            reach: Reach::Native,
+            description: "Forget a saved fact when explicitly asked. Put what the fact is about in about. Every match on this device and in Honcho is shown on a confirmation card and deleted only after the user approves.",
+            params: &[need("about", Kind::Request)],
+            run: forget,
+            summary: Summary::Spoken,
+            listed: None,
+            realtime: Realtime::NONE,
+        }),
+        mcp: None,
+    },
+    Tool {
         name: "pause_or_stop_agent",
         display: UNNAMED,
         irreversible: false,
@@ -973,7 +991,16 @@ fn save<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
             hint,
             ..Default::default()
         };
-        rt.save_memory(r.input, ctx, By::Model("voice tool"), None)
+        rt.save_or_forget(r.input, ctx, By::Model("voice tool"), &Confirm(rt))
+            .await
+    })
+}
+/// Every match from this device and Honcho goes on the confirmation card;
+/// nothing is deleted before the user approves.
+fn forget<'a>(rt: &'a Runtime, r: Request<'a>) -> BoxFuture<'a, Result<Value>> {
+    use crate::memory::route::By;
+    Box::pin(async move {
+        rt.forget_said(r.input, By::Model("voice tool"), &Confirm(rt))
             .await
     })
 }
@@ -1355,6 +1382,7 @@ mod tests {
                 ("inspect_screen", Reach::Voice, Summary::Spoken),
                 ("recall_memory", Reach::Voice, Summary::Spoken),
                 ("save_memory", Reach::Voice, Summary::Spoken),
+                ("forget_memory", Reach::Native, Summary::Spoken),
                 ("pause_or_stop_agent", Reach::Voice, Summary::Spoken),
                 ("run_taught_flow", Reach::Native, Summary::Raw),
                 ("generate_image", Reach::Native, Summary::Raw),
@@ -1380,7 +1408,7 @@ mod tests {
             .filter(|t| t.irreversible)
             .map(|t| t.name)
             .collect();
-        assert_eq!(irreversible, ["run_desktop_task"]);
+        assert_eq!(irreversible, ["run_desktop_task", "forget_memory"]);
         let fish_names: Vec<_> = fish(CATALOGUE).iter().map(|t| t["name"].clone()).collect();
         let tuple_names: Vec<_> = TOOLS.iter().map(|t| json!(t.0)).collect();
         assert_eq!(fish_names, tuple_names);
@@ -1635,6 +1663,79 @@ mod tests {
             }
             assert_eq!(rt.lock.state(), "idle");
         }
+    }
+
+    /// The native forget tool asks on the card before it deletes, a forget
+    /// that names nothing opens no card, and a session that is not native
+    /// cannot reach it.
+    #[tokio::test]
+    async fn forget_memory_is_native_and_deletes_only_after_the_card() {
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(
+            dir.path().into(),
+            Arc::new(crate::platform::Native),
+            Default::default(),
+            Default::default(),
+            Arc::new(crate::engine::Network),
+            Arc::new(|_, _| {}),
+        )
+        .unwrap();
+        rt.store
+            .save("The old API key lives in 1Password", &[])
+            .unwrap();
+        rt.store.save("Lunch is at noon", &[]).unwrap();
+        let (none, chat) = (Sources::new(vec![]), Mutex::default());
+        let about = |words: &str| json!({ "about": words });
+        assert!(voice_tool_from(
+            &rt,
+            "forget_memory",
+            about("the old API key"),
+            &chat,
+            false,
+            &none
+        )
+        .await
+        .is_err());
+        let user = async {
+            let card = loop {
+                if let Some(card) = rt.card() {
+                    break card;
+                }
+                tokio::task::yield_now().await;
+            };
+            assert_eq!(
+                card.details,
+                "This device: The old API key lives in 1Password"
+            );
+            rt.respond(&card.nonce, true).unwrap();
+        };
+        let (out, ()) = tokio::join!(
+            voice_tool_from(
+                &rt,
+                "forget_memory",
+                about("the old API key"),
+                &chat,
+                true,
+                &none
+            ),
+            user
+        );
+        assert_eq!(
+            out.unwrap()["message"],
+            "Forgotten. This device: 1 deleted."
+        );
+        let left = rt.store.recall("", &[]).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0]["body"], "Lunch is at noon");
+        // R06 review L2: "forget it" in another request finds nothing.
+        let said = about("Forget it, just close the window.");
+        let out = voice_tool_from(&rt, "forget_memory", said, &chat, true, &none)
+            .await
+            .unwrap();
+        assert!(rt.card().is_none());
+        assert!(out["message"].as_str().unwrap().contains("found nothing"));
+        assert_eq!(rt.store.recall("", &[]).unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -173,19 +173,23 @@ impl Sources {
     /// Asks each named source on its own, for a list a person reads (the
     /// forget card). A source that is off, fails or is slow keeps its error;
     /// a guarded hit is masked, not dropped, so a fact holding a secret can
-    /// still be found and removed.
-    // The forget card (ticket 07) is its first caller.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// still be found and removed. `keep` sees each body before masking: a
+    /// fact that holds a secret names its topic inside the masked span
+    /// ("API key: sk-…").
     pub(crate) async fn search_each(
         &self,
         local: &Local<'_>,
         redactor: &Redactor,
         query: &str,
         names: &[&str],
+        keep: &(dyn Fn(&str) -> bool + Sync),
     ) -> Vec<(String, Result<Vec<Hit>>)> {
         let each = names.iter().map(|&name| async move {
             let hits = if name == local::NAME {
-                local.recall(query).await
+                local
+                    .recall(query)
+                    .await
+                    .map(|hits| hits.into_iter().filter(|hit| keep(&hit.body)).collect())
             } else {
                 match self.find(name) {
                     None => Err(anyhow::anyhow!("This memory source is not on")),
@@ -198,6 +202,7 @@ impl Sources {
                             .and_then(|hits| hits)
                             .map(|hits| {
                                 hits.into_iter()
+                                    .filter(|hit| keep(&hit.body))
                                     .filter_map(|mut hit| {
                                         hit.id = qualify(name, &hit.id)?;
                                         let id = hit.id.as_str().unwrap_or_default();
@@ -268,7 +273,14 @@ impl Sources {
     }
 
     async fn forget(&self, local: &Local<'_>, id: &Value) -> Result<()> {
-        let removed = if id.is_i64() {
+        ensure!(self.remove(local, id).await?, "Memory not found");
+        Ok(())
+    }
+
+    /// Deletes one fact by its id; `false` when the source has no such fact,
+    /// so the forget card can tell "already gone" from "failed".
+    async fn remove(&self, local: &Local<'_>, id: &Value) -> Result<bool> {
+        Ok(if id.is_i64() {
             local.forget(id).await?
         } else {
             let (name, own) = id
@@ -281,9 +293,7 @@ impl Sources {
             let source = self.outside[index].as_ref();
             writable(source)?;
             source.forget(&Value::from(own)).await?
-        };
-        ensure!(removed, "Memory not found");
-        Ok(())
+        })
     }
 }
 
@@ -570,6 +580,7 @@ mod tests {
                 &h.keys.redactor,
                 "old key",
                 &["local", "down", "keys", "nowhere", "inj", "badid"],
+                &|_| true,
             )
             .await;
         let names: Vec<_> = found.iter().map(|(n, _)| n.as_str()).collect();

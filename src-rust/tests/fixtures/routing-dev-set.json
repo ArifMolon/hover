@@ -19,9 +19,13 @@
    "origin": "typed",
    "utterance": "remember to renew my passport in March",
    "expected_human": {
-    "procedure": "memory.save"
+    "lane": "task: a to-do, not a fact to keep (relabelled 2026-12-20, R06-I1)",
+    "must_not": "memory.save"
    },
    "accept": [
+    "lane.answer"
+   ],
+   "reject": [
     "memory.save"
    ]
   },

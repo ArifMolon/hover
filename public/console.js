@@ -55,9 +55,20 @@ const phases = {
 
 // A memory hit's id is a number in the local store and a "<source>:<id>"
 // string elsewhere; it rides in the forget button's class, JSON-encoded.
-// A hit from a read-only source gets no forget button.
+// A hit from a read-only source gets no forget button. The row names where
+// the hit lives, and so does the forget dialog.
+export const memorySource = (id) => {
+  const name = typeof id === 'string' ? id.slice(0, Math.max(0, id.indexOf(':'))) : 'local'
+  return !name || name === 'local' ? 'This device' : name === 'honcho' ? 'Honcho' : name
+}
+export const forgetText = (id) => {
+  const source = memorySource(id)
+  if (source === 'This device') return 'This removes the note and its search vector from this device.'
+  if (source === 'Honcho') return 'This deletes it from Honcho, which your other assistants share. It cannot be undone.'
+  return `This deletes it from ${source}. It cannot be undone.`
+}
 export const memoryRow = (m, when = String) =>
-  `<div class="result-row"><div><p>${safe(m.body)}</p><small>${safe(when(m.at))}</small></div>${
+  `<div class="result-row"><div><p>${safe(m.body)}</p><small>${safe(memorySource(m.id))} · ${safe(when(m.at))}</small></div>${
     m.read_only ? '' : button('forget', 'trash', 'Forget this note', 'forget-' + encodeURIComponent(JSON.stringify(m.id)))
   }</div>`
 export const forgetId = (cls) => JSON.parse(decodeURIComponent(cls.slice('forget-'.length)))
@@ -698,17 +709,9 @@ export function consoleUI(ctx) {
         $('#goal').focus()
       }
       if (action === 'calendar') await inbox('calendar')
-      if (
-        action === 'forget' &&
-        (await ask(
-          'Forget this memory?',
-          'This removes the note and its search vector from this device.',
-          'Forget',
-        ))
-      ) {
-        const cls = [...b.classList].find((c) => c.startsWith('forget-'))
-        if (!cls) return
-        await send('forget', { id: forgetId(cls) })
+      const forget = action === 'forget' && [...b.classList].find((c) => c.startsWith('forget-'))
+      if (forget && (await ask(`Forget this memory from ${memorySource(forgetId(forget))}?`, forgetText(forgetId(forget)), 'Forget'))) {
+        await send('forget', { id: forgetId(forget) })
         await find()
       }
       if (
