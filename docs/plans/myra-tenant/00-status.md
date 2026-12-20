@@ -6,7 +6,7 @@
 - Step 4 Slices: done 2026-12-20 (tickets: .scratch/myra-tenant/issues/01..10)
 ## Slices
 - [x] 01 tracer bullet: Myra pack builds, own data folder, tenant settings from a fixture admin, status row
-- [ ] 02 permissions + patient-text gate (blocked by 01)
+- [x] 02 permissions + patient-text gate (a075417; review fixes in, report my-docs/reports/myra-02.md)
 - [ ] 03 HTTP MCP source with OAuth (blocked by 01; live sign-in waits on a1, a2)
 - [ ] 04 typed chat uses read-only source tools (blocked by 03; coordinate with sohi-orchestration)
 - [ ] 05 Kommo work with a card per change (blocked by 02)
