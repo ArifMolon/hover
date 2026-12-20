@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { memoryRow, forgetId } from '../public/console.js'
+import { memoryRow, forgetId, memoryNote, withOwner } from '../public/console.js'
 
 const forgetClass = (html) => html.match(/class="icon-button (forget-[^"]*)"/)?.[1]
 
@@ -42,9 +42,8 @@ test('A memory receipt names the owner, a fallback and a save after the read', a
   const { runInNewContext } = await import('node:vm')
   const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
   const code = source.slice(source.indexOf('const memoryOwners'), source.indexOf('let memoryRoute'))
-  const safe = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
-  const ctx = { safe }
-  runInNewContext(code + '\nthis.memoryReceipt = memoryReceipt; this.memoryNote = memoryNote', ctx)
+  const ctx = { memoryNote }
+  runInNewContext(code + '\nthis.memoryReceipt = memoryReceipt', ctx)
   const receipt = (route) => 'Searched Memory' + ctx.memoryReceipt(route)
   assert.equal(receipt({ owner: 'honcho', op: 'read', by: 'rule' }), 'Searched Memory · Honcho')
   assert.equal(receipt({ owner: 'all', op: 'read' }), 'Searched Memory · all sources')
@@ -70,7 +69,7 @@ test('A memory receipt names the owner, a fallback and a save after the read', a
     memory: ['knowledge · read · local rule project knowledge', 'honcho · write · local rule project knowledge'],
   })
   assert(note.includes('Memory: knowledge · read · local rule project knowledge; honcho · write'), note)
-  assert(ctx.memoryNote({ memory: ['<img>'] }).includes('&#60;img&#62;'))
+  assert(!ctx.memoryNote({ memory: ['<img>'] }).includes('<img>'))
 })
 
 // A typed read that also saved (row 60) shows the hits, then where the
@@ -97,4 +96,40 @@ test('A read that saved shows its hits and then its sentence', async () => {
     'I found nothing, so nothing was saved to Honcho.',
   )
   assert.equal(shown({ matches: [] }), 'No matching memories')
+})
+
+// The console window shows the same owner on its voice receipt as the widget.
+test('A voice memory receipt carries the owner the shell attached', () => {
+  const line = { role: 'tool', final: true, tone: 'success', text: 'Searched Memory' }
+  assert.equal(withOwner(line, { receiptNote: ' · Honcho' }).text, 'Searched Memory · Honcho')
+  assert.equal(withOwner(line, {}).text, 'Searched Memory')
+  assert.equal(withOwner(null, { receiptNote: ' · Honcho' }), null)
+  const said = { role: 'agent', text: 'Hi' }
+  assert.equal(withOwner(said, { receiptNote: ' · Honcho' }).text, 'Hi')
+})
+
+test('The shell attaches the route owner to the next memory tool result, once', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { runInNewContext } = await import('node:vm')
+  const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
+  const code = source.slice(source.indexOf('const memoryOwners'), source.indexOf('function speechInFeed'))
+  const ctx = {}
+  runInNewContext(
+    code +
+      `
+memoryRoute = { owner: 'knowledge', op: 'read', then_save: { owner: 'honcho', op: 'write' } }
+this.other = noteMemoryOwner({ type: 'tool', name: 'inspect_screen', ok: true })
+this.first = noteMemoryOwner({ type: 'tool', name: 'recall_memory', ok: true, receipt: 'searched' })
+this.second = noteMemoryOwner({ type: 'tool', name: 'recall_memory', ok: true })
+memoryRoute = { owner: 'honcho' }
+this.stopped = noteMemoryOwner({ type: 'tool', name: 'save_memory', ok: false })
+this.after = noteMemoryOwner({ type: 'tool', name: 'save_memory', ok: true })`,
+    ctx,
+  )
+  assert.equal(ctx.other.receiptNote, undefined)
+  assert.equal(ctx.first.receiptNote, ' · Project knowledge · saved to Honcho')
+  assert.equal(ctx.first.receipt, 'searched')
+  assert.equal(ctx.second.receiptNote, undefined)
+  assert.equal(ctx.stopped.receiptNote, undefined)
+  assert.equal(ctx.after.receiptNote, undefined)
 })

@@ -27,7 +27,7 @@ import {
 } from './layout.js'
 import { Conversation } from './audio.js'
 import { voiceLine, reviseSpeech, finishSpeech } from './voice-receipts.js'
-import { consoleUI } from './console.js'
+import { consoleUI, memoryNote } from './console.js'
 import { renderMarkdown } from './markdown.js'
 import { codexModelLabel, codexModelPicker } from './chat-controls.js'
 
@@ -435,12 +435,14 @@ const memoryReceipt = (route) => {
       : ''
   return ` · ${owner}${kept(route)}${save}`
 }
-// The run path's memory trace: owner, op and the rule or model that decided.
-const memoryNote = (trace) =>
-  Array.isArray(trace?.memory) && trace.memory.length
-    ? `<small class="route-note memory-note">Memory: ${safe(trace.memory.join('; '))}</small>`
-    : ''
 let memoryRoute = null
+// A voice memory tool's result carries the owner its route event named.
+function noteMemoryOwner(event) {
+  if (event.type !== 'tool' || !['recall_memory', 'save_memory'].includes(event.name)) return event
+  const note = event.ok === true ? memoryReceipt(memoryRoute) : ''
+  memoryRoute = null
+  return note ? { ...event, receiptNote: note } : event
+}
 function speechInFeed(event) {
   const prior = feedItems.at(-1)
   if (event.type === 'turn' || event.type === 'interrupt') {
@@ -456,11 +458,7 @@ function speechInFeed(event) {
       ['studio', 'generated'].includes(event.receipt)
     )
       return
-    let text = line.text
-    if (['recall_memory', 'save_memory'].includes(event.name)) {
-      if (line.tone !== 'stopped') text += memoryReceipt(memoryRoute)
-      memoryRoute = null
-    }
+    const text = line.text + (event.receiptNote || '')
     pushFeed({
       kind: 'step',
       firecrawl: line.firecrawl,
@@ -1420,6 +1418,7 @@ function event(kind, payload) {
         })
       break
     case 'voice':
+      payload = noteMemoryOwner(payload)
       if (floating) {
         if (voice.open && (!payload.id || payload.id === voice.id) && !payload.final && !payload.segmentId)
           speechInFeed(payload)
