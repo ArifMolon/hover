@@ -119,7 +119,7 @@ pub struct Route {
 impl Route {
     /// A route for these words, with the kind and payload the words give.
     pub fn new(owner: Owner, op: Op, text: &str) -> Self {
-        let folded = fold(text);
+        let folded = unquote(&fold(text));
         Self {
             owner,
             op,
@@ -168,21 +168,48 @@ pub enum Lang {
     En,
 }
 
-/// Turkish when the words carry a Turkish letter, a common Turkish word or
-/// a Turkish ending. Letters are checked before folding turns `ı` into `i`.
+/// Turkish when more words outside quotes look Turkish than English. A
+/// word looks Turkish with a Turkish letter, a common Turkish word or a
+/// Turkish ending; one name ("örnek-app", "Kadıköy") does not outweigh an
+/// English sentence.
 pub fn lang(text: &str) -> Lang {
     static TR: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"[çğışöüÇĞİŞÖÜ]|\b(?:bu|bir|ve|mi|mu|ne|hangi|bana|beni|benim|da|de|nasil|neydi|nedir|",
-            r"sil|ara|bak|kaydet|ekle|listele|getir)\b|\w{2,}(?:umu|unu|lari|leri)\b"
+        re(concat!(
+            r"[çğışöü]|^(?:bu|bir|ve|mi|mu|mü|ne|hangi|bana|beni|benim|da|de|nasil|neydi|nedir|",
+            r"sil|ara|bak|kaydet|ekle|listele|getir)$|\w{2,}(?:umu|unu|lari|leri)$|",
+            r"'(?:da|de|ta|te|dan|den|tan|ten|a|e|ya|ye|i|u|in|un|nin|nun|ki|lar|ler)\w*$"
         ))
-        .unwrap()
     });
-    if TR.is_match(&text.to_lowercase()) || TR.is_match(&fold(text)) {
+    static EN: LazyLock<Regex> = LazyLock::new(|| {
+        re(concat!(
+            r"^(?:the|a|an|my|your|our|to|of|in|on|for|about|that|this|these|is|are|was|were|",
+            r"what|which|do|does|did|i|you|we|it|from|with|and|or|me|called|named|please|can|how|",
+            r"when|where|all|any|be|have|has)$"
+        ))
+    });
+    let lower = unquote(&text.to_lowercase().replace('\u{307}', ""));
+    let words = lower.split(|c: char| !(c.is_alphanumeric() || matches!(c, '\'' | '’' | '-')));
+    let (mut tr, mut en) = (0, 0);
+    for word in words.filter(|w| !w.is_empty()) {
+        if TR.is_match(word) {
+            tr += 1;
+        } else if EN.is_match(word) {
+            en += 1;
+        }
+    }
+    if tr > en {
         Lang::Tr
     } else {
         Lang::En
     }
+}
+
+/// The words without quoted spans: a quoted title or code ("'remember me'")
+/// is what the request is about, not what it asks.
+fn unquote(text: &str) -> String {
+    static QUOTED: LazyLock<Regex> =
+        LazyLock::new(|| re(r#"(?:^|\s)(?:'[^'\n]*'|"[^"\n]*"|`[^`\n]*`|“[^”\n]*”|‘[^’\n]*’)"#));
+    QUOTED.replace_all(text, " ").into_owned()
 }
 
 /// Answers a request the rules are unsure about with an owner and an op, or
@@ -249,11 +276,17 @@ pub fn policy(mut route: Route) -> Route {
         (Owner::Knowledge, Op::Write, Kind::Fact, Tr) => Some(
             "Proje bilgisi salt okunur, bunu oraya kaydedemem. İstersen kendi hafızama ya da Honcho'ya kaydedebilirim.",
         ),
-        // A rule for the project, or a change to what is there: by hand.
-        (Owner::Knowledge, Op::Write | Op::Delete, _, En) => Some(
+        (Owner::Knowledge, Op::Delete, _, En) => Some(
+            "Project knowledge is read only, so I don't delete from it. You can remove it by hand in the project's own knowledge.",
+        ),
+        (Owner::Knowledge, Op::Delete, _, Tr) => Some(
+            "Proje bilgisi salt okunur, oradan silmem. Projenin kendi bilgisinden elle kaldırabilirsin.",
+        ),
+        // A rule for the project: it is written there by hand.
+        (Owner::Knowledge, Op::Write, _, En) => Some(
             "Project knowledge is read only. This belongs in the project's own knowledge, written there by hand.",
         ),
-        (Owner::Knowledge, Op::Write | Op::Delete, _, Tr) => Some(
+        (Owner::Knowledge, Op::Write, _, Tr) => Some(
             "Proje bilgisi salt okunur. Bunun yeri projenin kendi bilgisi; oraya elle yazılmalı.",
         ),
         (Owner::Notes, Op::Delete, _, En) => Some(
@@ -318,7 +351,7 @@ static REMIND_TO: LazyLock<Regex> = LazyLock::new(|| re(r"\bremember to \w+"));
 /// Something memory holds, for a delete verb that also deletes files.
 static MEMORY_THING: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"\b(?:facts?|memor\w*|hafiza\w*|bilgi\w*|notes?|not'\w*|notu\w*|notum\w*|notlar\w*|workflow\w*|akiş\w*|tercih\w*|preferences?)\b",
+        r"\b(?:facts?|memor\w*|hafiza\w*|bilgi\w*|notes?|not'\w*|notu\w*|notum\w*|notlar\w*|workflow\w*|akiş\w*|tercih\w*|preferences?|glossary\w*|lesson\w*|bundle\w*|okf|concepts?)\b",
     )
 });
 /// "…, Honcho'ya da kaydet": after the read, save a summary there.
@@ -360,7 +393,7 @@ static PREFERENCE: LazyLock<Regex> = LazyLock::new(|| {
         r"\b(?:tercih\w*|prefer\w*|bundan sonra|from now on|always|hep|kalici|aklinda tut\w*|",
         r"keep in mind|genelde|usually|beni|benim ad\w*|my name|about me|hakkimda|",
         r"remember that i|i (?:like|love|hate|want|enjoy|dislike)|do i (?:want|like|love|hate|enjoy)|",
-        r"am i (?:a|an|more of a)|istiyorum|istemiyorum|isterim|istemem|",
+        r"am i (?:a|an|more of a)|my favou?rite\w*|en sevdiğim\w*|istiyorum|istemiyorum|isterim|istemem|",
         r"(?:sev|beğen)(?:iyor|ir|er|mez|mem|diğ)\w*|hoşlan\w*|",
         r"her zaman|asla|sik sik|bana\b.*\b(?:ver|hitap|yaz|cevap)\w*)\b"
     ))
@@ -400,7 +433,8 @@ static WRITE: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"\b(?:kaydet|kaydeder misin|kaydetsene|kaydedin|kaydedelim|kaydetmeni\w*|remember|hatirla|note that|not al|record|save|store|",
         r"oluştur\w*|create|ekle\w*|append|make a note|take a note|aklinda tut\w*|keep in mind|",
-        r"write down|jot down|note down|not et\w*|write (?:a |an )?(?:new )?note|",
+        r"write down|jot down|note down|not et\w*|write (?:a |an )?(?:new )?note|not(?:u|unu)? yaz\w*|",
+        r"add (?:a |an )?(?:new )?(?:[\w-]+ )?(?:entry|item|madde\w*)|",
         r"(?:add|put|write|log)\b[^.?!]*\b(?:to|in|into) (?:the |my |our |this )?(?:project |proje )?",
         r"(?:glossary|lessons?|knowledge|bundle|notes?|journal|vault|memory))\b"
     ))
@@ -423,7 +457,7 @@ static KEEP_VERB: LazyLock<Regex> = LazyLock::new(|| {
 });
 static READ: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"\b(?:ara|bak|bul\w*|incele\w*|tara|kontrol et\w*|search|find|look (?:up|through|in|into|at|for)|go through|check|browse|read|list\w*|show|özetle|göster|getir|tell me|summari[sz]e)\b",
+        r"\b(?:ara|bak|bul\w*|incele\w*|tara|kontrol et\w*|search|find|look (?:up|through|in|into|at|for)|go through|pull up|bring up|dig up|fetch|check|browse|read|list\w*|show|özetle|göster|getir|tell me|summari[sz]e)\b",
     )
 });
 static QUESTION: LazyLock<Regex> = LazyLock::new(|| {
@@ -452,6 +486,13 @@ static MEMORY_PLACE: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"\b(?:obsidian|vault\w*|honcho\w*|memory|hafiza\w*|glossary\w*|lesson\w*|bundle\w*|knowledge|workflow\w*)",
     )
+});
+/// A memory source named by its name, not by a cue like "this project".
+static NAMED_SOURCE: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"\b(?:honcho\w*|obsidian|vault\w*|journal|notes?|notlar\w*|notum\w*|notu\w*|nota|",
+        r"glossary\w*|lesson\w*|bundle\w*|okf|knowledge|memory|hafiza\w*|workflow\w*)\b"
+    ))
 });
 /// "This project", "bu projede": the project in front of the user.
 static THIS_PROJECT: LazyLock<Regex> =
@@ -547,6 +588,13 @@ fn op(folded: &str, owner: Owner, rule: &str) -> Option<Op> {
         || owner == Owner::Notes && FOLDER.is_match(folded)
     {
         Some(Op::Write)
+    } else if owner == Owner::Honcho
+        && rule == "preference"
+        && INSTRUCTION.is_match(folded)
+        && !QUESTION.is_match(folded)
+    {
+        // "Bundan sonra … list olarak ver": a standing preference, not a read.
+        Some(Op::Write)
     } else if matches!(owner, Owner::Knowledge | Owner::Local) && FILES.is_match(folded) {
         None
     } else if READ.is_match(folded)
@@ -597,7 +645,7 @@ fn payload(text: &str) -> String {
 /// write with no owner, then a memory verb with no owner (unsure). Files
 /// stop a delete or an ownerless request. Anything else is not memory.
 pub fn rules(text: &str, ctx: &Context) -> Verdict {
-    let folded = fold(text);
+    let folded = unquote(&fold(text));
     let task = REMIND_TO.is_match(&folded) && !PREFERENCE.is_match(&folded);
     if NEGATION.is_match(&folded) || task || OPEN_APP.is_match(&folded) {
         return Verdict::NotMemory;
@@ -652,7 +700,14 @@ pub fn rules(text: &str, ctx: &Context) -> Verdict {
             }
             return Verdict::Memory(route, rule);
         }
-        return Verdict::NotMemory;
+        // A memory source named with a verb the rules do not know: a model
+        // may know. Files and running things stay the tools' work.
+        let named = NAMED_SOURCE.is_match(&rest);
+        return if named && !FILES.is_match(&rest) && !RUN.is_match(&rest) {
+            Verdict::Unsure
+        } else {
+            Verdict::NotMemory
+        };
     }
     match command(text) {
         Some((true, _)) => {

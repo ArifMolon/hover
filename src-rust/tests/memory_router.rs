@@ -117,7 +117,7 @@ async fn score(fixture: &Value, classifier: &dyn Classifier) -> Vec<Scored> {
         let extra = got.as_ref().is_none_or(|(r, _)| {
             let also = r.also_read.map(Owner::name);
             let need = serde_json::to_value(r.need).unwrap();
-            also == row["also_read"].as_str() && (row["need"].is_null() || need == row["need"])
+            also == row["also_read"].as_str() && need == row["need"]
         });
         let (o, p) = (got_owner == want_owner, got_op == want_op && extra);
         owner_right += o as usize;
@@ -374,6 +374,116 @@ fn a_dotless_i_is_turkish() {
     assert_eq!(lang("Delete my Gemini note."), Lang::En);
 }
 
+/// A Turkish letter in a project name, a place or a quoted title does not
+/// make an English request Turkish; Turkish words do.
+#[tokio::test]
+async fn the_language_comes_from_the_words_not_from_names() {
+    use reflexdesk::memory::route::{lang, Lang};
+    for said in [
+        "Record in the örnek-app lessons that we decided on Redis.",
+        "Delete my note about the Kadıköy flat.",
+        "Remove the note called 'Çarşamba planı'.",
+        "Delete the note from Casa de Papel.",
+    ] {
+        assert_eq!(lang(said), Lang::En, "{said}");
+    }
+    for said in [
+        "örnek-app lesson'ını sil.",
+        "Taslak notumu sil.",
+        "Vault'ta 'sunum' geçen notları bul.",
+    ] {
+        assert_eq!(lang(said), Lang::Tr, "{said}");
+    }
+    let projects = vec!["örnek-app".to_owned()];
+    let ctx = Context {
+        projects: &projects,
+        ..Default::default()
+    };
+    let said = "Record in the örnek-app lessons that we decided on Redis.";
+    let (route, _) = decide(said, &ctx, &Mock::default()).await.unwrap();
+    assert!(route.refusal.unwrap().contains("read only"), "{said}");
+}
+
+/// Project knowledge is never deleted: a rule refuses it, whatever a model
+/// says, and the refusal says to remove it by hand in the project.
+#[tokio::test]
+async fn a_knowledge_delete_is_refused_by_rule_with_remove_by_hand() {
+    for (said, words) in [
+        (
+            "Delete the lesson about caching.",
+            &["remove", "by hand"][..],
+        ),
+        (
+            "Bu glossary'deki 'seam' maddesini sil.",
+            &["elle", "kaldır"][..],
+        ),
+    ] {
+        let liar = Mock {
+            labels: vec![(said.into(), Some((Owner::Local, Op::Read)))],
+            ..Default::default()
+        };
+        let (route, by) = decide(said, &Context::default(), &liar).await.expect(said);
+        assert_eq!(
+            (route.owner, route.op),
+            (Owner::Knowledge, Op::Refuse),
+            "{said}"
+        );
+        assert!(matches!(by, By::Rule(_)), "{said}: {by:?}");
+        let sentence = route.refusal.unwrap();
+        for word in words {
+            assert!(sentence.contains(word), "{said}: {sentence}");
+        }
+    }
+}
+
+/// A request that names a memory source with a verb the rules do not know
+/// goes to the classifier instead of being dropped as not memory.
+#[test]
+fn a_named_source_with_an_unknown_verb_is_unsure() {
+    for said in [
+        "Tidy up my vault.",
+        "Honcho'daki bilgileri güncelle.",
+        "Translate the glossary into German.",
+        "Obsidian notlarımı tarihe göre sırala.",
+    ] {
+        assert!(
+            matches!(rules(said, &Context::default()), Verdict::Unsure),
+            "{said}"
+        );
+    }
+    // Files and task verbs stay the tools' own work.
+    for said in [
+        "Run the tests in this project",
+        "Bu projedeki dosyaları listele.",
+    ] {
+        assert!(
+            matches!(rules(said, &Context::default()), Verdict::NotMemory),
+            "{said}"
+        );
+    }
+}
+
+/// A standing preference is a write even when it names a reading word
+/// ("list", "göster").
+#[test]
+fn a_standing_preference_beats_a_read_verb() {
+    for said in [
+        "Bundan sonra bana daily summary'yi bullet list olarak ver.",
+        "From now on show me the sources at the end.",
+    ] {
+        match rules(said, &Context::default()) {
+            Verdict::Memory(route, _) => {
+                assert_eq!(
+                    (route.owner, route.op),
+                    (Owner::Honcho, Op::Write),
+                    "{said}"
+                )
+            }
+            _ => panic!("{said}: not routed"),
+        }
+    }
+}
+
 /// Row 24 names no project: with none in context Sohi asks which one, with
 /// exactly one it reads that one.
 #[tokio::test]
@@ -431,6 +541,7 @@ async fn requests_that_share_memory_words_are_not_memory() {
         "Record a screen video of this window.",
         "Bu videoyu beğen.",
         "How does this API typically respond?",
+        "Kodda 'remember me' checkbox'ını kaldır.",
     ] {
         assert!(route(said, &never).await.is_none(), "{said}");
     }
