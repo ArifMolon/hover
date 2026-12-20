@@ -5,7 +5,7 @@ use axum::{
     routing::get,
     Router,
 };
-use reflexdesk::tenant::{parse, Origin, Tenant, CACHE};
+use reflexdesk::tenant::{parse, Origin, Tenant, TenantSettings, CACHE};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -165,6 +165,31 @@ async fn wrong_token_refused() {
         panic!("{origin:?}")
     };
     assert!(why.contains("No tenant token"), "{why}");
+}
+
+#[tokio::test]
+async fn a_revoked_token_drops_the_cached_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = admin(ok(document("v-cached"))).await;
+    tenant(&url, dir.path(), TOKEN)
+        .refresh(&reqwest::Client::new())
+        .await;
+    // The admin no longer knows this installation (revoked, or a lost Mac).
+    let t = tenant(&url, dir.path(), "tok-revoked");
+    assert!(
+        t.current().0.permissions.patient_text,
+        "starts from the cache"
+    );
+    let (settings, origin) = t.refresh(&reqwest::Client::new()).await;
+    let Origin::Defaults { why } = origin else {
+        panic!("{origin:?}")
+    };
+    assert!(why.contains("refused this installation"), "{why}");
+    assert_eq!(*settings, TenantSettings::safe("myra-dental"));
+    assert!(
+        !dir.path().join(CACHE).exists(),
+        "the next start is safe too"
+    );
 }
 
 #[test]

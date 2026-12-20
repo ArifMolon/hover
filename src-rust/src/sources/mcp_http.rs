@@ -350,7 +350,9 @@ impl HttpMcp {
 
     /// One request in the session, with the kept token. A refused token is
     /// refreshed once and the request sent again: the server ran nothing.
-    /// Parallel refusals wait for one refresh and use its token.
+    /// Parallel refusals wait for one refresh and use its token. An ended
+    /// session (404) also ran nothing: a new one is opened and the request
+    /// sent once more.
     async fn request(&self, method: &str, params: Value, limit: Duration) -> Result<Sent> {
         for first in [true, false] {
             let Some(tokens) = self.tokens() else {
@@ -359,6 +361,9 @@ impl HttpMcp {
             let sent = self
                 .in_session(&tokens.access, method, &params, limit)
                 .await;
+            if matches!(sent, Sent::SessionGone) && first {
+                continue;
+            }
             if matches!(sent, Sent::Unauthorized) && first {
                 let _one = self.refreshing.lock().await;
                 let renewed = self.tokens().is_some_and(|now| now.access != tokens.access);

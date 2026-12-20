@@ -35,7 +35,7 @@ pub const MASKED: &str =
     "The WhatsApp message holds a value I only show masked, so I stopped before it: check it and send it yourself.";
 
 /// Longer box values may have been cut when read (the platforms cut at 1600).
-const MAX_MESSAGE: usize = 1500;
+pub(crate) const MAX_MESSAGE: usize = 1500;
 
 #[derive(Debug, PartialEq)]
 pub enum Gate {

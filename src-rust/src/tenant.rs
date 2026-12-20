@@ -20,6 +20,7 @@ const SCHEMA: u32 = 1;
 /// How often a running tenant build asks its admin again.
 pub const REFRESH: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 const LIMIT: usize = 256 * 1024;
+const REVOKED: &str = "The admin refused this installation's token";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TenantSettings {
@@ -329,8 +330,9 @@ impl Tenant {
         self.state.lock().unwrap().clone()
     }
 
-    /// Ask the admin. A good answer is used and cached; anything else keeps
-    /// the settings in use and says why.
+    /// Ask the admin. A good answer is used and cached; a refused token
+    /// (401, 403) drops to safe defaults and deletes the cache; anything else
+    /// keeps the settings in use and says why.
     pub async fn refresh(&self, http: &reqwest::Client) -> (Arc<TenantSettings>, Origin) {
         let next = match self.fetch(http).await {
             Ok(doc) => {
@@ -347,6 +349,15 @@ impl Tenant {
                         },
                     ),
                 }
+            }
+            // A revoked installation keeps nothing: no permission outlives the admin's no.
+            Err(why) if why.to_string() == REVOKED => {
+                let _ = std::fs::remove_file(self.dir.join(CACHE));
+                let why = REVOKED.into();
+                (
+                    Arc::new(TenantSettings::safe(&self.id)),
+                    Origin::Defaults { why },
+                )
             }
             Err(why) => {
                 let (doc, before) = self.current();
@@ -400,7 +411,7 @@ impl Tenant {
             .map_err(|_| anyhow::anyhow!("Could not reach the admin"))?;
         let status = response.status();
         if matches!(status.as_u16(), 401 | 403) {
-            bail!("The admin refused this installation's token");
+            bail!(REVOKED);
         }
         ensure!(
             status.is_success(),

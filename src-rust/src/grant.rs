@@ -28,6 +28,8 @@ pub const BLANK: &str =
     "A follow-up in the list has no chat name or no message, so I did not send anything.";
 pub const ONE_LINE: &str =
     "A follow-up in the list has a line break, which may send half of it, so I did not send anything.";
+pub const TOO_LONG: &str =
+    "A follow-up in the list is longer than I can check before sending, so I did not send anything.";
 pub const SAME_CHAT: &str =
     "Two follow-ups in the list go to the same chat name, and I cannot tell those chats apart, so I did not send anything.";
 pub const OVER_CAP: &str =
@@ -59,8 +61,9 @@ pub struct ListGrant {
     sent: Vec<bool>,
 }
 
-/// Check a list for its one card: not empty, no blank or repeated chat, and
-/// no longer than what is left of today's `cap`.
+/// Check a list for its one card: not empty, no blank or repeated chat, no
+/// message a send could not check whole, and no longer than what is left of
+/// today's `cap`.
 pub fn approve_list(
     items: Vec<Item>,
     cap: u32,
@@ -77,6 +80,12 @@ pub fn approve_list(
     }
     if items.iter().any(|i| i.text.contains(['\n', '\r'])) {
         return Err(ONE_LINE);
+    }
+    if items
+        .iter()
+        .any(|i| i.text.encode_utf16().count() > crate::whatsapp::MAX_MESSAGE)
+    {
+        return Err(TOO_LONG);
     }
     if items
         .iter()
@@ -101,9 +110,6 @@ pub fn approve_list(
 }
 
 impl ListGrant {
-    pub fn items(&self) -> &[Item] {
-        &self.items
-    }
     /// The card's label and details: every chat with its whole message.
     pub fn card(&self) -> (String, String) {
         let n = self.items.len();

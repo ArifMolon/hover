@@ -1916,10 +1916,12 @@ fn startup(app: &AppHandle) -> Result<()> {
         rt.set_tenant(Some(tenant.current().0));
         let (remote, rt) = (remote.clone(), rt.clone());
         tauri::async_runtime::spawn(async move {
-            publish_remote(&tenant, &remote, &rt, true).await;
+            // The admin first: a slow source must not hold back a switch-off.
+            let mut first = true;
             loop {
                 rt.refresh_tenant(&tenant).await;
-                publish_remote(&tenant, &remote, &rt, false).await;
+                publish_remote(&tenant, &remote, &rt, first).await;
+                first = false;
                 tokio::time::sleep(crate::tenant::REFRESH).await;
             }
         });

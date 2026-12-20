@@ -51,6 +51,8 @@ struct Fake {
     listed: Mutex<Option<Value>>,
     /// Every Authorization header the MCP server saw.
     bearers: Mutex<Vec<String>>,
+    /// The session ended on the server: the next request in it gets a 404.
+    gone: Mutex<bool>,
 }
 type Shared = Arc<Fake>;
 
@@ -77,7 +79,11 @@ async fn mcp(State(f): State<Shared>, headers: HeaderMap, Json(body): Json<Value
         return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, meta)]).into_response();
     }
     let id = &body["id"];
-    match body["method"].as_str().unwrap_or_default() {
+    let method = body["method"].as_str().unwrap_or_default();
+    if method != "initialize" && std::mem::take(&mut *f.gone.lock().unwrap()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match method {
         "initialize" => (
             [("mcp-session-id", "session-1")],
             Json(rpc(
@@ -383,6 +389,15 @@ async fn read_only_call_needs_no_card() {
     assert_eq!(out["text"], "2 leads for \"Ayse\"");
     assert_eq!(out["untrusted"], true);
     assert!(cards.0.lock().unwrap().is_empty());
+    assert_eq!(*f.calls.lock().unwrap(), ["leads"]);
+}
+
+#[tokio::test]
+async fn an_ended_session_is_opened_again_and_the_call_sent_once() {
+    let (f, _source, sources) = signed_in().await;
+    *f.gone.lock().unwrap() = true;
+    let out = call(&sources, "panel_leads", json!({"owner":"Ayse"})).await;
+    assert_eq!(out["text"], "2 leads for \"Ayse\"", "{out}");
     assert_eq!(*f.calls.lock().unwrap(), ["leads"]);
 }
 

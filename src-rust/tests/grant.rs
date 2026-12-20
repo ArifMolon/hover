@@ -8,7 +8,7 @@ use reflexdesk::{
     engine::*,
     grant::{
         Counter, Item, CAP_REACHED, LIST_BUSY, LIST_CHANGED, LIST_SHOWN, NO_LIST, NO_MCP, ONE_LINE,
-        OVER_CAP, SAME_CHAT,
+        OVER_CAP, SAME_CHAT, TOO_LONG,
     },
     guard::Interlock,
     model::*,
@@ -784,6 +784,17 @@ async fn list_needs_mode_c_and_a_clear_list() {
             .refusal(lines.clone())
             .await,
         ONE_LINE
+    );
+    // A message longer than a send may check is refused before its card.
+    let long = vec![Item {
+        chat: AYSE.into(),
+        text: "a".repeat(1501),
+    }];
+    assert_eq!(
+        faithful(dir.path(), mode_c(15), &long)
+            .refusal(long.clone())
+            .await,
+        TOO_LONG
     );
     // A message the card could only show masked.
     let masked = vec![Item {
