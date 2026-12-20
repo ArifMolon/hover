@@ -5,15 +5,20 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
-static LEAD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?i)^(?:(?:okay|ok|great|alright|all right|cool|nice|perfect|awesome|thanks|thank you|",
-        r"now|so|and|well|hey|yo|um+|uh+|er+|yeah|yes|yep|sure|hover|please|kindly|",
-        r"can you|could you|would you|will you|i want you to|i need you to|i'd like you to|",
-        r"i would like you to|go ahead and|let's|just|then|never ?mind)\b[\s,.!]*)+"
+static LEAD: LazyLock<Regex> = LazyLock::new(|| lead_pattern(crate::brand::NAME));
+/// The product's name is a filler word, and so is the upstream one.
+fn lead_pattern(brand: &str) -> Regex {
+    Regex::new(&format!(
+        concat!(
+            r"(?i)^(?:(?:okay|ok|great|alright|all right|cool|nice|perfect|awesome|thanks|thank you|",
+            r"now|so|and|well|hey|yo|um+|uh+|er+|yeah|yes|yep|sure|hover|{}|please|kindly|",
+            r"can you|could you|would you|will you|i want you to|i need you to|i'd like you to|",
+            r"i would like you to|go ahead and|let's|just|then|never ?mind)\b[\s,.!]*)+"
+        ),
+        regex::escape(brand)
     ))
     .unwrap()
-});
+}
 static TAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)(?:[\s,]+(?:please|for me|right now|now|real quick|thanks|thank you|if you can|okay|ok))*",
@@ -72,5 +77,14 @@ mod tests {
         ] {
             assert_eq!(core(said), expected, "{said}");
         }
+    }
+
+    #[test]
+    fn the_brand_is_a_filler_word_beside_hover() {
+        let sohi = lead_pattern("Sohi");
+        for said in ["Hey Sohi, stop", "hey sohi stop", "Hover, stop"] {
+            assert_eq!(sohi.find(said).map(|m| &said[m.end()..]), Some("stop"));
+        }
+        assert!(lead_pattern("Hover").find("Sohi, stop").is_none());
     }
 }
