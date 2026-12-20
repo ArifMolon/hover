@@ -73,17 +73,22 @@ impl Sources {
     /// under the folders bound in its `memory-sources.json`. Any other folder (a test's) binds
     /// none, and an isolated profile has no default folders.
     pub(crate) fn for_dir(dir: &Path) -> Self {
-        let mut sources = Self::default();
         if dir == settings::data_dir() {
             if let Some(home) = dirs::home_dir() {
                 let defaults = settings::isolated_dir().is_none();
-                let config = bound::Config::load(dir, &home, defaults);
-                let notes = obsidian::Notes::new(config.clone());
-                sources.outside.push(Arc::new(okf::Knowledge::new(config)));
-                sources.outside.push(Arc::new(notes));
+                return Self::with_config(bound::Config::load(dir, &home, defaults));
             }
         }
-        sources
+        Self::default()
+    }
+
+    /// The sources that read what a loaded config binds.
+    fn with_config(config: bound::Config) -> Self {
+        let notes = obsidian::Notes::new(config.clone());
+        Self {
+            outside: vec![Arc::new(okf::Knowledge::new(config)), Arc::new(notes)],
+            write: None,
+        }
     }
 
     pub fn add(&mut self, source: Arc<dyn MemorySource>) -> Result<()> {
@@ -255,5 +260,12 @@ mod tests {
     fn a_folder_other_than_the_data_folder_binds_no_outside_source() {
         let dir = tempfile::tempdir().unwrap();
         assert!(super::Sources::for_dir(dir.path()).outside.is_empty());
+    }
+
+    #[test]
+    fn a_loaded_config_turns_on_knowledge_and_notes() {
+        let sources = super::Sources::with_config(Default::default());
+        let names: Vec<_> = sources.outside.iter().map(|s| s.name()).collect();
+        assert_eq!(names, ["knowledge", "notes"]);
     }
 }
