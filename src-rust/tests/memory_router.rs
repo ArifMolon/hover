@@ -1957,7 +1957,7 @@ async fn a_refused_write_is_saved_nowhere_and_says_where_it_belongs() {
         (
             "Bu projede commit mesajlarını İngilizce yaz.",
             "oraya elle yazılmalı",
-            false,
+            true,
         ),
         (
             "Bunu günlük nota ekle: API limitini bugün değiştirdik.",
@@ -2915,4 +2915,139 @@ async fn row_60_keeps_the_answer_when_the_summary_cannot_be_saved() {
     let routes = events_named(&events, "memory_route");
     assert_eq!(routes[0]["then_save"]["owner"], "honcho");
     assert_eq!(routes[0]["then_save"]["saved"], false);
+}
+
+// --- Close-out: the typed path carries out what the rules decide ---
+
+/// Stories 7 and 8 typed: a stated preference is saved to Honcho, as when
+/// it is spoken. No model and no desktop step is used.
+#[tokio::test]
+async fn a_typed_stated_preference_is_saved_to_honcho() {
+    for (said, kept, route) in [
+        (
+            "Bana kısa cevap ver.",
+            "Bana kısa cevap ver",
+            "memory.write",
+        ),
+        (
+            "Bundan sonra commit mesajlarını İngilizce yaz.",
+            "Bundan sonra commit mesajlarını İngilizce yaz",
+            "memory.write",
+        ),
+        (
+            "From now on, reply to me in short sentences.",
+            "From now on, reply to me in short sentences",
+            "memory.write",
+        ),
+        // The old "remember …" command keeps its route and its words.
+        (
+            "Remember that I like tables over bullet lists.",
+            "I like tables over bullet lists.",
+            "memory.save",
+        ),
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+        let reply = rt
+            .run("p1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], route, "{said}");
+        assert_eq!(reply["saved"], true, "{said}: {reply}");
+        assert_eq!(*honcho.saved.lock().unwrap(), [kept], "{said}");
+        assert!(local_facts(&rt).is_empty(), "{said}");
+        assert_eq!(
+            reply["trace"]["memory"],
+            json!(["honcho · write · local rule preference"]),
+            "{said}"
+        );
+        assert_eq!(reply["trace"]["executor_calls"], 0, "{said}");
+    }
+}
+
+/// Story 9 typed: a rule for this project is refused with where it belongs,
+/// in the words' language, and saved nowhere.
+#[tokio::test]
+async fn a_typed_project_rule_is_refused_with_where_it_belongs() {
+    for (said, sentence) in [
+        (
+            "Bu projede commit mesajlarını İngilizce yaz.",
+            "Bunun yeri projenin kendi bilgisi; oraya elle yazılmalı.",
+        ),
+        (
+            "In this project, always write commit messages in English.",
+            "This belongs in the project's own knowledge, written there by hand.",
+        ),
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = pad(&mut rt, "honcho", Access::ReadWrite, false);
+        let reply = rt
+            .run("k1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], "memory.refuse", "{said}");
+        assert_eq!(reply["refused"], true, "{said}");
+        assert!(
+            reply["message"].as_str().unwrap().ends_with(sentence),
+            "{said}: {reply}"
+        );
+        assert!(honcho.saved.lock().unwrap().is_empty(), "{said}");
+        assert!(local_facts(&rt).is_empty(), "{said}");
+        assert_eq!(
+            reply["trace"]["memory"],
+            json!(["knowledge · refuse · local rule project knowledge"]),
+            "{said}"
+        );
+    }
+}
+
+/// Story 12 typed: "make a note" and "yeni bir not oluştur:" write a new
+/// note, as when they are spoken.
+#[tokio::test]
+async fn a_typed_note_is_written_as_a_new_note() {
+    for said in [
+        "Make a note of the rate limit we saw today.",
+        "Yeni bir not oluştur: API limiti dakikada 60.",
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let notes = pad(&mut rt, "notes", Access::Append, false);
+        let reply = rt
+            .run("n1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], "memory.write", "{said}");
+        assert_eq!(reply["saved"], true, "{said}: {reply}");
+        assert_eq!(notes.saved.lock().unwrap().len(), 1, "{said}");
+        assert!(local_facts(&rt).is_empty(), "{said}");
+        assert_eq!(
+            reply["trace"]["memory"],
+            json!(["notes · write · local rule notes"]),
+            "{said}"
+        );
+    }
+}
+
+/// Story 15 typed, in its own words: each is refused politely and nothing
+/// is written, changed or deleted.
+#[tokio::test]
+async fn story_15_typed_is_refused_and_changes_nothing() {
+    for (said, sentence) in [
+        ("Bunu günlük nota ekle", "Var olan notları değiştirmem"),
+        ("Taslak notumu sil.", "Vault'undaki notları silmem"),
+        ("Vault'a yeni bir klasör aç", "Vault'unda klasör açmam"),
+    ] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let notes = pad(&mut rt, "notes", Access::Append, false);
+        let reply = rt
+            .run("s1".into(), said.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert_eq!(reply["route"], "memory.refuse", "{said}");
+        assert!(
+            reply["message"].as_str().unwrap().starts_with(sentence),
+            "{said}: {reply}"
+        );
+        assert!(notes.saved.lock().unwrap().is_empty(), "{said}");
+        assert!(local_facts(&rt).is_empty(), "{said}");
+    }
 }

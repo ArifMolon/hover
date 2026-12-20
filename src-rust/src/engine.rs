@@ -76,6 +76,8 @@ pub(crate) fn memory_command(goal: &str) -> Option<(bool, &str)> {
 pub(crate) enum MemoryCall<'a> {
     Read(crate::memory::route::Route, &'static str),
     Save(&'a str),
+    /// A write the rules decided, for words that clearly ask memory.
+    Write(crate::memory::route::Route, &'static str),
     /// Shown on the job's own review card before anything is deleted.
     Forget(crate::memory::route::Route, &'static str),
     Refuse(crate::memory::route::Route, &'static str),
@@ -84,7 +86,8 @@ pub(crate) enum MemoryCall<'a> {
 /// The run path's memory step, by local rules only: no model is asked.
 pub(crate) fn memory_call(goal: &str) -> Option<MemoryCall<'_>> {
     use crate::memory::route::{
-        clear, fold, policy, rules, Context, Kind, Op, Owner, Route, Verdict,
+        clear, clear_write, fold, policy, rules, this_project, Context, Kind, Op, Owner, Route,
+        Verdict,
     };
     // Project knowledge named by its name, not by "this project": a typed
     // file task in the project ("Bu projede README'yi yaz") stays a task.
@@ -130,6 +133,18 @@ pub(crate) fn memory_call(goal: &str) -> Option<MemoryCall<'_>> {
                 }
                 Op::Refuse if clear(goal) || KNOWLEDGE.is_match(&fold(goal)) => {
                     return Some(MemoryCall::Refuse(route, rule))
+                }
+                // A rule for this project ("Bu projede commit … yaz") is
+                // refused with where it belongs, not run as a task.
+                Op::Refuse if route.owner == Owner::Knowledge && this_project(goal) => {
+                    return Some(MemoryCall::Refuse(route, rule))
+                }
+                // The old "remember …" command keeps its own save below.
+                Op::Write
+                    if clear_write(goal, &route, rule)
+                        && !matches!(memory_command(goal), Some((true, _))) =>
+                {
+                    return Some(MemoryCall::Write(route, rule))
                 }
                 _ => {}
             }
@@ -2751,6 +2766,15 @@ impl Run<'_> {
                     refused.remove("route");
                 }
                 return Ok(refused);
+            }
+            Some(MemoryCall::Write(route, rule)) => {
+                let by = crate::memory::route::By::Rule(rule);
+                let last = crate::memory::last_result(&self.planning.prior_turns);
+                let mut saved = engine.write_memory(&route, by, goal, last).await?;
+                if let Some(saved) = saved.as_object_mut() {
+                    saved.remove("route");
+                }
+                return Ok(saved);
             }
             Some(MemoryCall::Save(_)) => {
                 use crate::memory::route::{By, Context};

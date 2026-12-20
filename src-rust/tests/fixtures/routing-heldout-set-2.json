@@ -9,7 +9,7 @@
 
     {"id": "S04", "origin": "typed", "utterance": "Remember that my gym locker code is 4172.", "accept": ["memory.save"], "reject": []},
     {"id": "S05", "origin": "voice", "utterance": "can you uh remember that my sister's birthday is march ninth", "accept": ["memory.save"], "reject": ["memory.recall"]},
-    {"id": "S06", "origin": "typed", "utterance": "Keep in mind for later that I always want the aisle seat when I fly.", "accept": ["memory.save"], "reject": []},
+    {"id": "S06", "origin": "typed", "utterance": "Keep in mind for later that I always want the aisle seat when I fly.", "accept": ["memory.save", "memory.write"], "reject": [], "memory_write": "2026-12-20 close-out: a stated preference the router saves to Honcho on the typed path (story 7); memory.write is that save"},
 
     {"id": "S07", "origin": "voice", "utterance": "what was it i told you about my sister's birthday again", "accept": ["memory.recall"], "reject": ["memory.save"]},
     {"id": "S08", "origin": "typed", "utterance": "Do you remember what I said my dentist's name was?", "accept": ["memory.recall"], "reject": ["memory.save"]},

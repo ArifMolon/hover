@@ -467,8 +467,10 @@ static PAST_SAVE: LazyLock<Regex> = LazyLock::new(|| {
         r"\b(?:i|we) (?:saved|stored|recorded|noted|added|created)\b"
     ))
 });
-/// "Yeni not: …", "New note: …": a note dictated after a colon.
-static NEW_NOTE: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:yeni (?:bir )?not|new note)\s*:"));
+/// "Yeni not: …", "Yeni bir not oluştur: …", "New note: …": a note
+/// dictated after a colon.
+static NEW_NOTE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"\b(?:yeni (?:bir )?not|new note)\b[^:.!?\n]{0,24}:"));
 /// A memory write with no source named: kept in Sohi's own store. "Save",
 /// "record" and a bare "kaydet" are left out: they are mostly files and work.
 static KEEP_VERB: LazyLock<Regex> = LazyLock::new(|| {
@@ -557,6 +559,41 @@ static CLEAR: LazyLock<Regex> = LazyLock::new(|| {
 pub fn clear(text: &str) -> bool {
     let folded = fold(text);
     CLEAR.is_match(&folded) || SOURCE.is_match(&folded)
+}
+
+/// A preference stated outright: how to answer or write, a like, a name,
+/// "from now on". "I want …" and "bana … yaz" alone are mostly a task.
+static STATED: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"\b(?:from now on|bundan sonra|tercih\w*|prefer\w*|i (?:like|love|hate|enjoy|dislike)|",
+        r"remember that i|keep in mind|aklinda tut\w*|my favou?rite\w*|en sevdiğim\w*|my name|",
+        r"benim ad\w*|always|her zaman)\b|\bbana\b.*\b(?:hitap|cevap)\w*|",
+        r"\b(?:ingilizce|türkçe|in english|in turkish)\b.*\b(?:yaz\w*|kullan\w*|write|reply|cevap\w*)"
+    ))
+});
+
+/// Whether a write the rules decided is clearly asked of memory, so the run
+/// path carries it out: a preference stated outright, a new note asked for
+/// by name ("make a note", "yeni bir not oluştur:"), or words that clearly
+/// ask memory. A local save keeps the old "remember …" command, which
+/// already tells a fact from "remember how you did that" (a workflow) and
+/// "remember when …" (talk).
+pub fn clear_write(text: &str, route: &Route, rule: &str) -> bool {
+    let folded = unquote(&fold(text));
+    if route.owner == Owner::Local {
+        return false;
+    }
+    clear(text)
+        || route.owner == Owner::Honcho && rule == "preference" && STATED.is_match(&folded)
+        || route.owner == Owner::Notes
+            && route.kind == Kind::Note
+            && (NOTE_VERB.is_match(&folded) || NEW_NOTE.is_match(&folded))
+}
+
+/// "This project", "bu projede": the words name the project in front of the
+/// user, so a rule for it is project knowledge, not a task.
+pub fn this_project(text: &str) -> bool {
+    THIS_PROJECT.is_match(&unquote(&fold(text)))
 }
 
 /// A question about saved workflows, which the workflow list answers.
