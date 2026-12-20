@@ -300,7 +300,10 @@ mod tests {
         let studio =
             json!({"kind":"studio","request":"draw","reply":"Generated and loaded in Studio"});
         let done = json!({"kind":"verified_action","request":"mute","reply":"Muted"});
-        assert_eq!(super::last_result(&[answer.clone()]), Some("42 seconds"));
+        assert_eq!(
+            super::last_result(std::slice::from_ref(&answer)),
+            Some("42 seconds")
+        );
         assert_eq!(super::last_result(&[answer.clone(), studio]), None);
         assert_eq!(super::last_result(&[answer, done]), None);
         assert_eq!(super::last_result(&[]), None);
