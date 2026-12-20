@@ -1402,6 +1402,7 @@ mod tests {
                 "limit":{"type":"integer","minimum":1,"maximum":5}
             },"required":["session"],"additionalProperties":false}),
             irreversible: false,
+            read_only: false,
         };
         Sources::new(vec![Box::new(Peek(vec![tool]))])
     }
@@ -1523,6 +1524,7 @@ mod tests {
                 schema: json!({"type":"object","properties":{"text":{"type":"string"}},
                     "required":["text"],"additionalProperties":false}),
                 irreversible: true,
+                read_only: false,
             };
             let sources = Sources::new(vec![Box::new(Post(vec![tool], Arc::clone(&runs)))]);
             let chat = Mutex::default();

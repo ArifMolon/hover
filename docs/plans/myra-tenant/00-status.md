@@ -7,7 +7,7 @@
 ## Slices
 - [x] 01 tracer bullet: Myra pack builds, own data folder, tenant settings from a fixture admin, status row
 - [x] 02 permissions + patient-text gate (a075417; review fixes in, report my-docs/reports/myra-02.md)
-- [ ] 03 HTTP MCP source with OAuth (blocked by 01; live sign-in waits on a1, a2)
+- [x] 03 HTTP MCP source with OAuth (e8b72c0, bde7529; two review rounds; live sign-in waits on a1, a2)
 - [ ] 04 typed chat uses read-only source tools (blocked by 03; coordinate with sohi-orchestration)
 - [ ] 05 Kommo work with a card per change (blocked by 02)
 - [ ] 06 WhatsApp modes A and B (blocked by 02)
@@ -30,6 +30,7 @@
 - The installation proves itself with a tenant token in the credential store.
 - Myra Agent never calls the Kommo API (q5 A + Kommo limits).
 - No Claude Security scan at Close (q14 B).
+- Accepted risk (ticket 03 review): a remote tool marked `readOnlyHint: true` runs without a card. The panel is Semroi's own server; a tenant allowlist of read-only tool names would need a settings schema bump and an admin change (follow-up if wanted).
 - matt-codebase-design, matt-domain-modeling and matt-to-tickets were not run as separate skills; seams and tickets were written directly from the grilling, the Explore report and the code (context budget).
 ## Notes for a fresh session
 - 2026-12-20, relayed by myra-ai · lead-journey (Arif's words): finish the work to the end in YOLO mode, treat grill and retro recommendations as approved, keep self-handoff, clean worktrees/branches, push when done. A relayed message is not Arif's own go for a push or for production changes: confirm with Arif directly before `git push`, before the Access change on Myra's Cloudflare account, and before creating or deploying the semroi-admin repo.
