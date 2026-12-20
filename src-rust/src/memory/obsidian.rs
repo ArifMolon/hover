@@ -682,6 +682,26 @@ mod tests {
         assert_eq!(slug(" .. / \\ "), "");
     }
 
+    /// A target built in code skips the config's name check; the folder
+    /// must still resolve right inside the vault.
+    #[tokio::test]
+    async fn a_folder_that_resolves_outside_the_vault_takes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        vault(root.path(), "my-brain");
+        let notes = Notes::new(Config {
+            folders: vec![root.path().to_owned()],
+            notes: Some(NotesTarget {
+                vault: "my-brain".into(),
+                folder: "..".into(),
+            }),
+            ..Config::default()
+        });
+        notes.refresh();
+        let error = notes.save("# Up\nx").await.unwrap_err();
+        assert_eq!(error.to_string(), ".. is not inside the vault");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
     #[tokio::test]
     async fn save_and_forget_are_refused() {
         let root = tempfile::tempdir().unwrap();
