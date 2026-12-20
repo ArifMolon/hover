@@ -146,7 +146,12 @@ fn write_note(vault: &Path, target: &NotesTarget, text: &str) -> Result<String> 
             .open(&file);
         match open {
             Ok(mut out) => {
-                out.write_all(format!("{}\n", text.trim_end()).as_bytes())?;
+                let written = out.write_all(format!("{}\n", text.trim_end()).as_bytes());
+                if let Err(e) = written.and_then(|()| out.sync_all()) {
+                    // Only the file made just now; the words go to the local store.
+                    let _ = std::fs::remove_file(&file);
+                    return Err(e.into());
+                }
                 let vault_name = vault.file_name().unwrap_or_default().to_string_lossy();
                 let inner = format!("{}/{name}", target.folder);
                 return Ok(note_id(&vault_name, &dir.join(&name), &inner));
