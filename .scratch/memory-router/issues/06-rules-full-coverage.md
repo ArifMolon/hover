@@ -6,7 +6,7 @@
 
 **Owner:** agent
 
-**Status:** ready-for-agent
+**Status:** done (af70624)
 
 Spec stories: 5, 6, 9, 10, 15, 23, 28, 29. Success metric quote (grill q2): "En az 54/60 doğru ve ret/onay satırlarının hepsi geçer; satırların en az yarısı modelsiz, yerel kurallarla karar verir".
 
