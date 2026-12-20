@@ -379,7 +379,7 @@ mod tests {
         write(
             root.path(),
             "brain/a-body.md",
-            "The pricing page.\nOur pricing plan is monthly.\n",
+            "The pricing page.\nOur pricing plan is monthly.\nPricing later.\n",
         );
         write(root.path(), "brain/Pricing plan.md", "Nothing else here.\n");
         let notes = notes(root.path());
