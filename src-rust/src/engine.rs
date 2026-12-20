@@ -66,50 +66,33 @@ pub(crate) fn stop_request(goal: &str) -> bool {
 }
 
 /// Local memory commands. `Some((true, text))` saves, `Some((false, query))`
-/// recalls. Case and lead-ins do not matter. "Remember how you did that" is a
-/// workflow command and is handled before this.
+/// recalls. The words are the router's: see `memory::route::command`.
 pub(crate) fn memory_command(goal: &str) -> Option<(bool, &str)> {
-    static RECALL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(concat!(
-            r"(?i)^(?:recall|what did i (?:tell|say to) you about|what do you (?:remember|know) about|",
-            r"do you remember(?: what i (?:said|told you) about)?|remind me (?:what i said )?about)\s+(?P<q>.+)$"
-        ))
-        .unwrap()
-    });
-    let text = crate::utterance::lead(goal);
-    let head = text.get(..9).unwrap_or_default();
-    if head.eq_ignore_ascii_case("remember ") {
-        let rest = text[9..].trim_start();
-        // "Remember when ...", "remember how you did that" and similar are
-        // reminiscence or workflow requests. Leave them to the classifier.
-        let first = rest
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if matches!(
-            first.as_str(),
-            "how" | "when" | "where" | "why" | "what" | "who" | "if" | "whether" | "back"
-        ) {
-            return None;
+    crate::memory::route::command(goal)
+}
+
+/// What the run path does with memory words. A read is the router's; a
+/// save keeps the old "remember …" command until writes are routed too.
+pub(crate) enum MemoryCall<'a> {
+    Read(crate::memory::route::Route, &'static str),
+    Save(&'a str),
+}
+
+/// The run path's memory step, by local rules only: no model is asked.
+pub(crate) fn memory_call(goal: &str) -> Option<MemoryCall<'_>> {
+    use crate::memory::route::{clear, rules, Context, Op, Route, Verdict};
+    // A memory tool is already asked for memory; a typed request or task is
+    // not, so it needs words that clearly ask memory (a memory verb, or a
+    // source named as the place to look) before the memory slot takes it.
+    if let Verdict::Memory(route, rule) = rules(goal, &Context::default()) {
+        if route.op == Op::Read && clear(goal) {
+            return Some(MemoryCall::Read(route, rule));
         }
-        let rest = if rest
-            .get(..5)
-            .is_some_and(|w| w.eq_ignore_ascii_case("that "))
-        {
-            rest[5..].trim_start()
-        } else {
-            rest
-        };
-        return (!rest.is_empty()).then_some((true, rest));
     }
-    let found = RECALL.captures(text)?;
-    let query = found
-        .name("q")?
-        .as_str()
-        .trim_end_matches(['?', '.', '!'])
-        .trim();
-    (!query.is_empty()).then_some((false, query))
+    match memory_command(goal)? {
+        (true, text) => Some(MemoryCall::Save(text)),
+        (false, _) => Some(MemoryCall::Read(Route::everywhere(goal), "recall command")),
+    }
 }
 
 /// The on-screen caption helper used for recordings: "label Step one".
@@ -1898,7 +1881,9 @@ impl Runtime {
             .and_then(|u| u.canonical.as_deref())
             .unwrap_or(said);
         let workflow_command = if chat.is_some() && direct.is_none() {
-            workflow::command(request)
+            workflow::command(request).or_else(|| {
+                crate::memory::route::lists_workflows(request).then_some(workflow::Command::List)
+            })
         } else {
             None
         };
@@ -2641,10 +2626,20 @@ impl Run<'_> {
         }
         if self.origin == Origin::Mcp {
             ensure!(c.p.screen, "Desktop access is off for connected clients");
-            ensure!(memory_command(goal).is_none(), "Memory is local only");
+            ensure!(memory_call(goal).is_none(), "Memory is local only");
         }
-        if let Some((save, text)) = memory_command(goal) {
-            return engine.memory(save, text).await;
+        match memory_call(goal) {
+            Some(MemoryCall::Read(route, rule)) => {
+                let by = crate::memory::route::By::Rule(rule);
+                let mut found = engine.read_memory(Some(&route), by, goal).await?;
+                // The trace names the source; the reply does not.
+                if let Some(found) = found.as_object_mut() {
+                    found.remove("route");
+                }
+                return Ok(found);
+            }
+            Some(MemoryCall::Save(text)) => return engine.memory(true, text).await,
+            None => {}
         }
         if let Some(text) = caption_command(goal) {
             ensure!(self.origin == Origin::Local, "Local command only");

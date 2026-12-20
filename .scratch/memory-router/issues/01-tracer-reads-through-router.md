@@ -6,7 +6,7 @@
 
 **Owner:** agent
 
-**Status:** ready-for-agent
+**Status:** done (fc9df4a)
 
 Spec stories: 1, 2, 3, 4, 24, 25, 26, 29, 30, 31, 34.
 

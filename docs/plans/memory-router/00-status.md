@@ -4,7 +4,7 @@
 - Step 3 Program Design: done 2026-12-20 (03-program-design.md)
 - Step 4 Slices: done 2026-12-20 (tickets: .scratch/memory-router/issues/01..08)
 ## Slices
-- [ ] 01 tracer bullet: reads go through the router, eval runs
+- [x] 01 tracer bullet: reads go through the router, eval runs
 - [ ] 02 writes to owner with local fallback (blocked by 01)
 - [ ] 03 Honcho read-write (blocked by 02)
 - [ ] 04 Obsidian new notes in Sohi folder (blocked by 02)
