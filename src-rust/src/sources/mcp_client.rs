@@ -414,7 +414,7 @@ fn search_path() -> std::ffi::OsString {
 }
 
 /// The catalogue name for a server's tool: lower case letters, digits and
-/// single underscores, at most 64 characters.
+/// single underscores, starting with a letter, at most 64 characters.
 fn name(server: &str, tool: &str) -> String {
     let mut out = String::new();
     for c in format!("{server}_{tool}").chars() {
@@ -424,6 +424,10 @@ fn name(server: &str, tool: &str) -> String {
         } else if !out.is_empty() && !out.ends_with('_') {
             out.push('_');
         }
+    }
+    // A catalogue name starts with a letter.
+    if out.starts_with(|c: char| c.is_ascii_digit()) {
+        out.insert_str(0, "mcp_");
     }
     out.truncate(64);
     out.trim_end_matches('_').to_owned()
@@ -826,8 +830,11 @@ mod tests {
 
     #[test]
     fn a_slow_server_is_left_out_within_the_limit() {
+        // Two slow servers: started one after the other, their limits
+        // alone would add up to 3 s.
         let both = json!({"mcpServers":{
             "slow":{"command":"node","args":[FIXTURE,"--slow-start"]},
+            "slower":{"command":"node","args":[FIXTURE,"--slow-start"]},
             "fixture":{"command":"node","args":[FIXTURE]}
         }});
         let start = Instant::now();
@@ -844,7 +851,15 @@ mod tests {
             start.elapsed()
         );
         assert!(s.has("fixture_plain"));
-        assert!(!s.has("slow_plain"));
+        assert!(!s.has("slow_plain") && !s.has("slower_plain"));
+    }
+
+    #[test]
+    fn a_server_name_starting_with_a_digit_gets_a_prefix() {
+        assert_eq!(name("1password", "Get item"), "mcp_1password_get_item");
+        assert_eq!(name("7", &"y".repeat(100)).len(), 64);
+        let s = sources(&fixture("1fixture", &[]), quick());
+        assert!(s.has("mcp_1fixture_plain"));
     }
 
     #[test]
