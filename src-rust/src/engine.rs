@@ -612,16 +612,23 @@ fn plain_question(goal: &str) -> bool {
         .any(|word| q.contains(word))
 }
 
-fn small_talk(text: &str) -> bool {
-    static CHAT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(concat!(
-            r"^(?:(?:hi|hey|hello|yo|howdy)(?: there| hover)?[,! ]*)?",
+/// A greeting or thanks with nothing to do, to the product by name or not.
+fn chat_pattern(brand: &str) -> regex::Regex {
+    regex::Regex::new(&format!(
+        concat!(
+            r"^(?:(?:hi|hey|hello|yo|howdy)(?: there| {})?[,! ]*)?",
             r"(?:good (?:morning|afternoon|evening|night)|how are you(?: doing)?(?: today)?|",
             r"how(?:'s|’s| is) it going|what(?:'s|’s| is) up|thanks(?: a lot)?|",
             r"thank you(?: so much| very much)?)?(?: today| tonight| man| buddy| friend| there)?[.!? ]*$"
-        ))
-        .unwrap()
-    });
+        ),
+        crate::brand::heard(brand)
+    ))
+    .unwrap()
+}
+
+fn small_talk(text: &str) -> bool {
+    static CHAT: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| chat_pattern(crate::brand::NAME));
     !text.trim().is_empty() && CHAT.is_match(text.trim())
 }
 
@@ -3797,5 +3804,24 @@ mod confirm_tests {
         assert!(events.lock().unwrap().is_empty());
         assert!(rt.lock.live(task), "the desktop task was disturbed");
         rt.lock.finish(task);
+    }
+}
+
+#[cfg(test)]
+mod small_talk_tests {
+    use super::*;
+
+    #[test]
+    fn a_greeting_may_name_the_brand_or_hover() {
+        let sohi = chat_pattern("Sohi");
+        for said in ["hi sohi", "hello sohi!", "hey hover, how are you?"] {
+            assert!(sohi.is_match(said), "{said}");
+        }
+        assert!(!sohi.is_match("hi sohi open notes"));
+        assert!(!chat_pattern("Hover").is_match("hi sohi"));
+        assert!(small_talk(&format!(
+            "hi {}",
+            crate::brand::NAME.to_lowercase()
+        )));
     }
 }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::brand::brand;
+use crate::brand::{brand, heard};
 use crate::{navigation, platform::Display};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -13,23 +13,33 @@ pub(super) enum TargetDisplay {
     Exact(u32),
 }
 
+/// "your screen", "the main display", "Hover's monitor".
+fn words(brand: &str) -> Regex {
+    Regex::new(&format!(
+        r"(?i)\b(?:(?:on|to|onto|from) )?(?:(?<own>your|{}'?s)|(?<which>(?:the )?(?:main|primary|other|secondary|side|second))) (?:screen|display|monitor)\b",
+        heard(brand)
+    ))
+    .unwrap()
+}
+
 fn qualifier(input: &str) -> Option<(TargetDisplay, std::ops::Range<usize>)> {
-    static WORDS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:(?:on|to|onto|from) )?(?<which>your|hover'?s|(?:the )?(?:main|primary|other|secondary|side|second)) (?:screen|display|monitor)\b").unwrap()
-    });
+    static WORDS: LazyLock<Regex> = LazyLock::new(|| words(crate::brand::NAME));
     let captures = WORDS.captures(input)?;
+    let range = captures.get(0)?.range();
+    if captures.name("own").is_some() {
+        return Some((TargetDisplay::Widget, range));
+    }
     let target = match captures
         .name("which")?
         .as_str()
         .to_ascii_lowercase()
         .as_str()
     {
-        "your" | "hovers" | "hover's" => TargetDisplay::Widget,
         "main" | "the main" | "primary" | "the primary" => TargetDisplay::Main,
         "secondary" | "the secondary" | "second" | "the second" => TargetDisplay::Secondary,
         _ => TargetDisplay::Other,
     };
-    Some((target, captures.get(0)?.range()))
+    Some((target, range))
 }
 
 fn starts_question(input: &str) -> bool {
@@ -508,5 +518,29 @@ mod tests {
             assert_eq!(nav.target(), "Calculator");
         }
         assert!(open_target("On your screen, open Calculator and click History").is_err());
+    }
+}
+
+#[cfg(test)]
+mod brand_tests {
+    use super::*;
+
+    #[test]
+    fn a_screen_may_be_named_after_the_brand_or_hover() {
+        let sohi = words("Sohi");
+        for said in [
+            "on Sohi's screen",
+            "sohis display",
+            "Hover's monitor",
+            "your screen",
+        ] {
+            let found = sohi.captures(said).expect(said);
+            assert!(found.name("own").is_some(), "{said}");
+        }
+        assert!(!words("Hover").is_match("Sohi's screen"));
+        assert_eq!(
+            read_target(&format!("Open Notes on {}'s screen", crate::brand::NAME)),
+            Some(TargetDisplay::Widget)
+        );
     }
 }
