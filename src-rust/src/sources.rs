@@ -108,13 +108,17 @@ impl Sources {
         Self::new(vec![])
     }
     /// The sources found on this computer. Orca is on when an `orca`
-    /// executable is found.
+    /// executable is found; then come the MCP servers the user lists in
+    /// the app data folder, each given at most a few seconds to start.
     pub fn discover() -> Self {
-        let list: Vec<Box<dyn Source>> = orca::Orca::discover()
-            .into_iter()
-            .map(|o| Box::new(o) as Box<dyn Source>)
-            .collect();
-        Self::new(list)
+        let orca = orca::Orca::discover().map(|o| Box::new(o) as Box<dyn Source>);
+        let mcp = mcp_client::discover(
+            &crate::settings::data_dir().join(mcp_client::FILE),
+            mcp_client::Limits::default(),
+        )
+        .into_iter()
+        .map(|s| Box::new(s) as Box<dyn Source>);
+        Self::new(orca.into_iter().chain(mcp).collect())
     }
     /// The tools a native voice session sees.
     pub fn tools(&self) -> impl Iterator<Item = &SourceTool> {
