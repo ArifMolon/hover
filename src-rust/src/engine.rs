@@ -2658,6 +2658,73 @@ impl Run<'_> {
         }
         Ok(after)
     }
+    /// A tenant's WhatsApp send modes at the review seam (see `whatsapp`):
+    /// a message step on a WhatsApp window, or a prefilled WhatsApp link,
+    /// gets a card naming the chat and the text, or is refused here, before
+    /// any input. A send on a browser page whose address cannot be read
+    /// refuses.
+    async fn whatsapp_card(
+        &self,
+        window: &WindowInfo,
+        f: &Frame,
+        action: &mut Action,
+        verdict: &mut Verdict,
+    ) -> Result<Option<(String, String)>> {
+        use crate::whatsapp;
+        let Some(tenant) = self.engine.tenant() else {
+            return Ok(None);
+        };
+        let gate = match &action.gesture {
+            Gesture::OpenUrl { url } => whatsapp::url_gate(&tenant.permissions, url),
+            Gesture::Scroll { .. } | Gesture::Drag { .. } | Gesture::OpenApp { .. } => {
+                return Ok(None)
+            }
+            _ => {
+                let address = self.engine.page_address(window, None).await;
+                match crate::tenant::whatsapp_window(&window.app, &window.title, address.as_deref())
+                {
+                    Some(false) => return Ok(None),
+                    None => whatsapp::gate_unknown(f, action),
+                    Some(true) => {
+                        let fields = if whatsapp::sends(f, action) {
+                            self.field_values(window).await?
+                        } else {
+                            Vec::new()
+                        };
+                        whatsapp::gate(&tenant.permissions, f, &fields, action)
+                    }
+                }
+            }
+        };
+        Self::whatsapp_verdict(gate, verdict)
+    }
+    /// A refusal stops the step; a card is shown even where the guard allows.
+    fn whatsapp_verdict(
+        gate: crate::whatsapp::Gate,
+        verdict: &mut Verdict,
+    ) -> Result<Option<(String, String)>> {
+        match gate {
+            crate::whatsapp::Gate::Pass => Ok(None),
+            crate::whatsapp::Gate::Refuse(why) => bail!(why),
+            crate::whatsapp::Gate::Card { label, details } => {
+                if *verdict == Verdict::Allow {
+                    *verdict = Verdict::Confirm("A WhatsApp message".into());
+                }
+                Ok(Some((label, details)))
+            }
+        }
+    }
+    /// The editable values of `window`, for a send card. Field values never
+    /// stay in a frame, so read them once more, for this window only.
+    async fn field_values(&self, window: &WindowInfo) -> Result<Vec<String>> {
+        let dev = self.engine.device.clone();
+        let raw = tokio::task::spawn_blocking(move || dev.observe(false)).await??;
+        ensure!(
+            (raw.window.id, raw.window.pid) == (window.id, window.pid),
+            "Target window changed. Start a new task."
+        );
+        Ok(raw.field_values)
+    }
     fn check_drive_mode(&self) -> Result<()> {
         ensure!(
             self.mode.drives_desktop() && *self.engine.mode.lock().unwrap() == self.mode,
@@ -3292,7 +3359,13 @@ impl Run<'_> {
                     }
                     _ => {}
                 }
-                let action = Action::resolve(&f, s, &pick)?;
+                let mut action = Action::resolve(&f, s, &pick)?;
+                let whatsapp = if verdict == Verdict::Preview {
+                    None
+                } else {
+                    self.whatsapp_card(&raw, &f, &mut action, &mut verdict)
+                        .await?
+                };
                 let rect = action.target.rect;
                 let title = c.k.redactor.display(&action.label());
                 if verdict == Verdict::Preview {
@@ -3314,7 +3387,7 @@ impl Run<'_> {
                 }
                 engine.device.require_control()?;
                 if let Verdict::Confirm(reason) = &verdict {
-                    let card = Review {
+                    let mut card = Review {
                         nonce: Uuid::new_v4().to_string(),
                         req_id: self.id.clone(),
                         label: title.clone(),
@@ -3335,6 +3408,10 @@ impl Run<'_> {
                             / 1_000_000) as i64
                             + REVIEW_TTL as i64 * 1000,
                     };
+                    if let Some(whatsapp) = whatsapp {
+                        crate::whatsapp::dress(&mut card, whatsapp, &c.k.redactor)
+                            .map_err(anyhow::Error::msg)?;
+                    }
                     self.log("review", &title, reason, Some(&f), Some(&pick), Some(rect))?;
                     let opened = Instant::now();
                     self.review(card).await?;
