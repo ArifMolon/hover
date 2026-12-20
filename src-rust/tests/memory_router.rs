@@ -1,0 +1,238 @@
+//! The memory router: which memory source owns a request, and what to do
+//! with it. Words and a context go in; a route comes out. Every check here is
+//! offline: the classifier is a mock and the sources are fakes.
+use async_trait::async_trait;
+use reflexdesk::memory::route::{
+    decide, rules, By, Classifier, Context, Op, Owner, Route, Verdict,
+};
+use serde_json::Value;
+use std::sync::Mutex;
+
+/// Answers every question it is asked with a fixed label, and counts them.
+#[derive(Default)]
+struct Mock {
+    labels: Vec<(String, Option<(Owner, Op)>)>,
+    asked: Mutex<Vec<String>>,
+}
+#[async_trait]
+impl Classifier for Mock {
+    fn name(&self) -> &'static str {
+        "mock"
+    }
+    async fn classify(&self, text: &str, _: &Context<'_>) -> Option<(Owner, Op)> {
+        self.asked.lock().unwrap().push(text.to_owned());
+        self.labels
+            .iter()
+            .find(|(said, _)| said == text)
+            .and_then(|(_, label)| *label)
+    }
+}
+impl Mock {
+    fn asked(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
+}
+
+fn owner(name: &str) -> Owner {
+    match name {
+        "local" => Owner::Local,
+        "knowledge" => Owner::Knowledge,
+        "notes" => Owner::Notes,
+        "honcho" => Owner::Honcho,
+        other => panic!("unknown owner {other}"),
+    }
+}
+fn op(name: &str) -> Op {
+    match name {
+        "read" => Op::Read,
+        "write" => Op::Write,
+        "delete" => Op::Delete,
+        "refuse" => Op::Refuse,
+        other => panic!("unknown op {other}"),
+    }
+}
+
+fn eval() -> Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/memory-router-eval.json"
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The label a classifier should give: owner and op before policy, so a
+/// refusal row is labelled as the write it asks for.
+fn label(row: &Value) -> Option<(Owner, Op)> {
+    let o = owner(row["owner"].as_str()?);
+    let mut o_op = op(row["op"].as_str()?);
+    if o_op == Op::Refuse {
+        o_op = Op::Write;
+    }
+    Some((o, o_op))
+}
+
+async fn route(text: &str, c: &dyn Classifier) -> Option<(Route, By)> {
+    decide(text, &Context::default(), c).await
+}
+
+#[tokio::test]
+async fn the_sixty_row_eval_runs_offline_and_prints_owner_op_and_by() {
+    let eval = eval();
+    let rows = eval["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 60);
+    let projects: Vec<String> = eval["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().to_owned())
+        .collect();
+    let mock = Mock {
+        labels: rows
+            .iter()
+            .map(|row| (row["text"].as_str().unwrap().to_owned(), label(row)))
+            .collect(),
+        ..Default::default()
+    };
+    let ctx = Context {
+        projects: &projects,
+        ..Default::default()
+    };
+    let (mut owner_right, mut op_right, mut both, mut by_rule) = (0, 0, 0, 0);
+    println!(
+        "{:>3}  {:<10} {:<7} {:<10} {:<7} by",
+        "#", "owner", "op", "want", "want op"
+    );
+    for row in rows {
+        let text = row["text"].as_str().unwrap();
+        let got = decide(text, &ctx, &mock).await;
+        let want_owner = row["owner"].as_str().unwrap_or("-");
+        let want_op = row["op"].as_str().unwrap_or("-");
+        let ruled = !matches!(rules(text, &ctx), Verdict::Unsure);
+        by_rule += ruled as usize;
+        let (got_owner, got_op, by) = match &got {
+            Some((r, by)) => (r.owner.name(), r.op.name(), by.note()),
+            None if ruled => ("-", "-", "local rule: not memory".to_owned()),
+            None => ("-", "-", "model: not memory".to_owned()),
+        };
+        let (o, p) = (got_owner == want_owner, got_op == want_op);
+        owner_right += o as usize;
+        op_right += p as usize;
+        both += (o && p) as usize;
+        println!(
+            "{:>3}  {:<10} {:<7} {:<10} {:<7} {by}{}",
+            row["id"],
+            got_owner,
+            got_op,
+            want_owner,
+            want_op,
+            if o && p { "" } else { "  MISS" }
+        );
+    }
+    println!(
+        "owner right {owner_right}/60, op right {op_right}/60, both right {both}/60, by rule {by_rule}/60, classifier calls {}",
+        mock.asked()
+    );
+    // Only rows the rules leave unsure reach the classifier.
+    assert_eq!(mock.asked(), 60 - by_rule);
+}
+
+/// Words that name their owner are routed by a local rule, with no model.
+#[tokio::test]
+async fn reads_with_a_named_owner_are_routed_by_rule_without_a_model() {
+    let never = Mock::default();
+    for (said, want) in [
+        ("What language do I prefer for replies?", Owner::Honcho),
+        ("Bu projedeki mimari kararlar neydi?", Owner::Knowledge),
+        ("Obsidian'da toplantı notlarımı ara.", Owner::Notes),
+        ("What did you do in the last session?", Owner::Local),
+        ("Hangi workflow'lar kayıtlı?", Owner::Local),
+    ] {
+        let (route, by) = route(said, &never).await.expect(said);
+        assert_eq!((route.owner, route.op), (want, Op::Read), "{said}");
+        assert!(matches!(by, By::Rule(_)), "{said}: {by:?}");
+    }
+    assert_eq!(never.asked(), 0);
+}
+
+#[tokio::test]
+async fn requests_that_are_not_memory_are_left_to_their_own_tools() {
+    let never = Mock::default();
+    for said in [
+        "What's the weather in Istanbul today?",
+        "Şu anki klasörde hangi dosyalar var?",
+        "Bu kayıt oturumunu duraklat.",
+        "Open Safari and search for flights",
+        "Turn the volume down a bit",
+    ] {
+        assert!(route(said, &never).await.is_none(), "{said}");
+    }
+    assert_eq!(never.asked(), 0);
+}
+
+#[tokio::test]
+async fn turkish_and_english_requests_route_alike() {
+    let never = Mock::default();
+    for (tr, en) in [
+        ("Hangi dili tercih ediyorum?", "Which language do I prefer?"),
+        (
+            "Bu projenin test komutları ne?",
+            "What are the test commands in this project?",
+        ),
+        (
+            "Notlarımda fiyat tablosunu ara.",
+            "Search my notes for the price table.",
+        ),
+        ("Dün hangi görevleri yaptın?", "What did you do yesterday?"),
+        ("Hava nasıl?", "How is the weather?"),
+    ] {
+        let tr_route = route(tr, &never).await.map(|(r, _)| (r.owner, r.op));
+        let en_route = route(en, &never).await.map(|(r, _)| (r.owner, r.op));
+        assert_eq!(tr_route, en_route, "{tr} / {en}");
+    }
+}
+
+/// Project knowledge is read only and notes are never changed or removed,
+/// whoever decided the route.
+#[tokio::test]
+async fn policy_refuses_knowledge_writes_and_note_changes_even_from_a_model() {
+    let never = Mock::default();
+    for said in [
+        "Record that we decided on SQLite for the local store.",
+        "Bu kararı proje lesson'ı olarak kaydet.",
+        "Taslak notumu sil.",
+        "Bunu günlük nota ekle: API limitini bugün değiştirdik.",
+    ] {
+        let (route, _) = route(said, &never).await.expect(said);
+        assert_eq!(route.op, Op::Refuse, "{said}");
+    }
+    // A model that answers "write" to project knowledge gets the same refusal.
+    let unsure = "Bunu bir yere hatırla.";
+    let liar = Mock {
+        labels: vec![(unsure.into(), Some((Owner::Knowledge, Op::Write)))],
+        ..Default::default()
+    };
+    let (route, by) = decide(unsure, &Context::default(), &liar).await.unwrap();
+    assert_eq!((route.owner, route.op), (Owner::Knowledge, Op::Refuse));
+    assert!(matches!(by, By::Model("mock")));
+}
+
+/// Row 9 reads a preference and a template note; row 46 searches both
+/// stores before a forget; row 60 reads a project and saves a summary.
+#[tokio::test]
+async fn rows_that_need_two_sources_name_both() {
+    let eval = eval();
+    let projects = vec!["Proje A".to_owned()];
+    let ctx = Context {
+        projects: &projects,
+        ..Default::default()
+    };
+    for row in eval["rows"].as_array().unwrap() {
+        let text = row["text"].as_str().unwrap();
+        let Some((route, _)) = decide(text, &ctx, &Mock::default()).await else {
+            continue;
+        };
+        let name = |o: Option<Owner>| o.map(Owner::name);
+        assert_eq!(name(route.also_read), row["also_read"].as_str(), "{text}");
+        assert_eq!(name(route.then_save), row["then_save"].as_str(), "{text}");
+    }
+}
