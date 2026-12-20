@@ -3487,6 +3487,12 @@ fn real_project_names_never_take_a_preference_or_a_local_ask() {
             Op::Read,
         ),
         ("Proje A'da ne var?", Owner::Knowledge, Op::Read),
+        // Bare, with what a project records asked of it.
+        (
+            "What conventions are documented for travel?",
+            Owner::Knowledge,
+            Op::Read,
+        ),
         (
             "What do we know about örnek-app's deploy?",
             Owner::Knowledge,

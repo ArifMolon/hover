@@ -716,6 +716,14 @@ pub fn names_project(said: &str, project: &str) -> bool {
     !project.is_empty() && said.windows(project.len()).any(|w| w == project.as_slice())
 }
 
+/// What a project's knowledge records, asked of a project named bare.
+static RECORDED: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"\b(?:document(?:ed|ation)|conventions?|decisions?|decided|architecture|concepts?|",
+        r"belge\w*|belgelen\w*|kural\w*|mimari\w*)\b"
+    ))
+});
+
 /// Whether a project name is the assistant's own ("Sohi, …"), never a
 /// project's, though a bound folder holds its bundle.
 pub fn is_brand(name: &str) -> bool {
@@ -761,8 +769,10 @@ fn names_a_project_as_one(folded: &str, ctx: &Context) -> bool {
 /// The owner the words name, and the rule that saw it.
 fn named_owner(folded: &str, ctx: &Context) -> Option<(Owner, &'static str)> {
     // A bare project name is a word ("when I travel"): it never outranks a
-    // preference or Sohi's own history.
-    let project = names_a_project_as_one(folded, ctx);
+    // preference or Sohi's own history, unless what a project records is
+    // asked of it ("What conventions are documented for örnek-app?").
+    let project = names_a_project_as_one(folded, ctx)
+        || names_a_project(folded, ctx) && RECORDED.is_match(folded);
     let preference = PREFERENCE.is_match(folded)
         || PERSONAL.is_match(folded)
         || LEANING.is_match(folded) && SELF.is_match(folded);
