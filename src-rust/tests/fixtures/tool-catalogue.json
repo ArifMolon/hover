@@ -44,6 +44,12 @@
         "reach": "voice"
       },
       {
+        "icon": "trash",
+        "label": "Forget Memory",
+        "name": "forget_memory",
+        "reach": "native"
+      },
+      {
         "icon": "wrench",
         "label": "Tool",
         "name": "pause_or_stop_agent",
@@ -439,6 +445,22 @@
         },
         "required": [
           "fact"
+        ],
+        "type": "OBJECT"
+      }
+    },
+    {
+      "behavior": "BLOCKING",
+      "description": "Forget a saved fact when explicitly asked. Put what the fact is about in about. Every match on this device and in Honcho is shown on a confirmation card and deleted only after the user approves.",
+      "name": "forget_memory",
+      "parameters": {
+        "properties": {
+          "about": {
+            "type": "STRING"
+          }
+        },
+        "required": [
+          "about"
         ],
         "type": "OBJECT"
       }
@@ -979,6 +1001,23 @@
         },
         "required": [
           "fact"
+        ],
+        "type": "object"
+      },
+      "type": "function"
+    },
+    {
+      "description": "Forget a saved fact when explicitly asked. Put what the fact is about in about. Every match on this device and in Honcho is shown on a confirmation card and deleted only after the user approves.",
+      "name": "forget_memory",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "about": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "about"
         ],
         "type": "object"
       },

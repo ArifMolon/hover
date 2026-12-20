@@ -1,12 +1,18 @@
 //! Carries out a memory route on the runtime. Reads ask the decided owner
 //! (and a second source the route names); writes go to the owner, or to the
-//! local store when the owner cannot take them, and say so. Forgets and
-//! refusals keep their old paths for now.
+//! local store when the owner cannot take them, and say so. A forget shows
+//! every match from the local store and Honcho on the confirmation card and
+//! deletes only after yes. What policy refuses is said, never carried out.
 use super::route::{
-    decide, lang, policy, rules, By, Classifier, Context, Lang, Op, Owner, Route, Verdict,
+    decide, fold, lang, policy, rules, By, Classifier, Context, Kind, Lang, Op, Owner, Route,
+    Verdict,
 };
 use super::{cut, interleave, Access, Hit, MemorySource};
-use crate::{engine::Runtime, guard};
+use crate::{
+    engine::Runtime,
+    guard,
+    sources::{Approve, Ask},
+};
 use anyhow::{ensure, Result};
 use regex::Regex;
 use serde_json::{json, Value};
@@ -15,7 +21,7 @@ use std::sync::LazyLock;
 /// The write route for words an entry point already knows are a save. The
 /// owner a rule finds in the words wins; else the entry point's hint, else the
 /// local store. What policy refuses (a knowledge write, a change to a note)
-/// is kept on the device, as every save was before the router.
+/// comes back as a refusal and is saved nowhere.
 fn save_route(said: &str, ctx: &Context<'_>, default: By) -> (Route, By) {
     let (route, by) = match rules(said, ctx) {
         // The entry point already knows it is a save: a question mark or
@@ -29,12 +35,95 @@ fn save_route(said: &str, ctx: &Context<'_>, default: By) -> (Route, By) {
         ),
     };
     let route = policy(route);
-    if route.op == Op::Write {
+    if matches!(route.op, Op::Write | Op::Refuse) {
         (route, by)
     } else {
         (Route::new(Owner::Local, Op::Write, said), default)
     }
 }
+
+/// Whether the words ask to forget or delete something: an entry point that
+/// takes a save hands these to the forget flow instead.
+fn forget_words(said: &str) -> bool {
+    matches!(rules(said, &Context::default()), Verdict::Memory(route, _) if route.op == Op::Delete)
+}
+
+/// The delete route for words an entry point already knows are a forget.
+/// A rule's route wins (a note or knowledge delete is refused by policy);
+/// anything else searches the local store and Honcho.
+fn forget_route(said: &str, default: By) -> (Route, By) {
+    match rules(said, &Context::default()) {
+        Verdict::Memory(route, rule) if route.op == Op::Delete => (policy(route), By::Rule(rule)),
+        _ => {
+            let mut route = Route::new(Owner::Local, Op::Delete, said);
+            route.also_read = Some(Owner::Honcho);
+            (route, default)
+        }
+    }
+}
+
+/// The words a forget looks for: what the request is about, without the
+/// forget verbs and filler. Folded as the router folds.
+fn about(payload: &str) -> Vec<String> {
+    static FILLER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^(?:forget\w*|unut\w*|delete\w*|remove\w*|erase\w*|wipe|sil\w*|kaldir\w*|temizle\w*|",
+            r"the|and|for|about|that|this|what|said|told|you|your|mine|all|everything|anything|",
+            r"facts?|memor\w*|things?|info|information|stuff|notes?|please|just|from|with|",
+            r"bir|ile|ilgili|hakkinda\w*|bilgi\w*|şey\w*|olan|şunu|bunu|onu|her|hafiza\w*|",
+            r"kayd\w*|kayit\w*|lütfen|benim|bana)$"
+        ))
+        .unwrap()
+    });
+    fold(payload)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 3 && !FILLER.is_match(word))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether a fact names every word the forget is about. A word matches by
+/// its first five letters, so "anahtarıyla" finds "anahtarı". A semantic
+/// search answers its nearest facts whatever they say: only these go on
+/// the card.
+fn mentions(body: &str, words: &[String]) -> bool {
+    let body = fold(body);
+    words.iter().all(|word| {
+        let stem: String = word.chars().take(5).collect();
+        body.contains(&stem)
+    })
+}
+
+/// A source as a card line and a reply name it.
+fn source_name(name: &str, tr: bool) -> String {
+    match name {
+        "local" if tr => "Bu cihaz".into(),
+        "local" => "This device".into(),
+        "honcho" => "Honcho".into(),
+        other => other.into(),
+    }
+}
+
+/// Why a write did not reach its owner.
+#[derive(Clone, Copy)]
+enum Miss {
+    Off,
+    ReadOnly,
+    Down,
+    /// Timed out: the owner may still keep it.
+    Late,
+}
+
+/// A save that timed out, at the source or at the seam's limit.
+fn maybe_landed(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}");
+    text.contains("may still keep") || text.contains("took too long")
+}
+
+/// Matches each source may put on the card, so the card stays inside its
+/// detail limit (lines are cut to `LINE_CHARS`).
+const PER_SOURCE: usize = 6;
+const LINE_CHARS: usize = 160;
 
 /// The result "remember this" keeps: the last chat turn's reply, if that
 /// turn was an answer. A studio or desktop status line is not a result.
@@ -75,6 +164,245 @@ fn shown(owner: Owner) -> (&'static str, &'static str) {
 }
 
 impl Runtime {
+    /// A refusal: nothing is read, saved or deleted; the reply is the
+    /// router's sentence on where the thing belongs instead.
+    pub(crate) fn refuse_memory(&self, route: &Route, by: By) -> Value {
+        crate::trace::memory(&format!("{} · refuse · {}", route.owner.name(), by.note()));
+        let message = route.refusal.unwrap_or(if route.lang == Lang::Tr {
+            "Bunu yapamam."
+        } else {
+            "I can't do that."
+        });
+        let (by_kind, by_name) = parts(by);
+        json!({"message":message,"refused":true,
+            "route":{"owner":route.owner.name(),"op":"refuse","by":by_kind,"name":by_name}})
+    }
+
+    /// Words an entry point knows are a forget: routed, then carried out.
+    pub(crate) async fn forget_said(
+        &self,
+        said: &str,
+        default: By,
+        approve: &dyn Approve,
+    ) -> Result<Value> {
+        let (route, by) = forget_route(said, default);
+        self.forget_route(&route, by, said, approve).await
+    }
+
+    /// Search the local store and Honcho for what the words are about, show
+    /// every match with its source on the confirmation card, and delete the
+    /// listed matches only after yes. The reply says, per source, what was
+    /// deleted, already gone or could not be deleted, and which source could
+    /// not be searched. A saved workflow's delete asks, then says it is not
+    /// supported yet. The result carries the route; callers strip it.
+    pub(crate) async fn forget_route(
+        &self,
+        route: &Route,
+        by: By,
+        said: &str,
+        approve: &dyn Approve,
+    ) -> Result<Value> {
+        if route.op == Op::Refuse {
+            return Ok(self.refuse_memory(route, by));
+        }
+        let k = self.secrets();
+        ensure!(
+            !k.redactor.secret(said) && !guard::injected(said),
+            "Sensitive or untrusted text cannot be stored or searched"
+        );
+        let tr = route.lang == Lang::Tr;
+        let (by_kind, by_name) = parts(by);
+        let mut shown_route =
+            json!({"owner":route.owner.name(),"op":"delete","by":by_kind,"name":by_name});
+        if let Some(second) = route.also_read {
+            shown_route["also_read"] = json!(second.name());
+        }
+        let note = |end: &str| {
+            crate::trace::memory(&format!(
+                "{} · delete · {} · {end}",
+                route.owner.name(),
+                by.note()
+            ))
+        };
+        let declined = if tr {
+            "Hiçbir şey silinmedi."
+        } else {
+            "Nothing was deleted."
+        };
+        if route.owner == Owner::Local && route.kind == Kind::Workflow {
+            let ask = Ask {
+                label: (if tr {
+                    "Kayıtlı bir workflow silinsin mi?"
+                } else {
+                    "Delete a saved workflow?"
+                })
+                .into(),
+                details: cut(&route.payload, 300),
+            };
+            let yes = approve.approve(&ask).await?;
+            note(if yes {
+                "workflow not supported"
+            } else {
+                "declined"
+            });
+            let message = match (yes, tr) {
+                (true, true) => {
+                    "Kayıtlı workflow silmek henüz desteklenmiyor; hiçbir şey silinmedi."
+                }
+                (true, false) => {
+                    "Deleting a saved workflow is not supported yet, so nothing was deleted."
+                }
+                (false, _) => declined,
+            };
+            return Ok(json!({"message":message,"deleted":0,"route":shown_route}));
+        }
+        let words = about(&route.payload);
+        if words.is_empty() {
+            note("nothing named");
+            let message = if tr {
+                "Neyi unutayım?"
+            } else {
+                "What should I forget?"
+            };
+            return Ok(json!({"message":message,"deleted":0,"route":shown_route}));
+        }
+        let query = words.join(" ");
+        // Words, not meaning: every listed fact must name them anyway.
+        let local = self.local_memory(&k, false);
+        let mut names = vec![Owner::Local.name()];
+        if self.sources.has(Owner::Honcho.name()) {
+            names.push(Owner::Honcho.name());
+        }
+        let mut matches: Vec<(String, Hit)> = Vec::new();
+        let mut unsearched: Vec<String> = Vec::new();
+        for (name, hits) in self
+            .sources
+            .search_each(&local, &k.redactor, &query, &names, &|body| {
+                mentions(body, &words)
+            })
+            .await
+        {
+            match hits {
+                Err(_) => unsearched.push(name),
+                Ok(hits) => matches.extend(
+                    hits.into_iter()
+                        .filter(|hit| !hit.read_only)
+                        .take(PER_SOURCE)
+                        .map(|hit| (name.clone(), hit)),
+                ),
+            }
+        }
+        let unsearched_line = unsearched
+            .iter()
+            .map(|name| {
+                let name = source_name(name, tr);
+                if tr {
+                    format!(" {name} aranamadı.")
+                } else {
+                    format!(" {name} could not be searched.")
+                }
+            })
+            .collect::<String>();
+        let shown: Vec<Value> = matches
+            .iter()
+            .map(|(name, hit)| json!({"source":source_name(name, tr),"body":hit.body}))
+            .collect();
+        if matches.is_empty() {
+            note("nothing found");
+            let message = if tr {
+                format!("\"{query}\" hakkında unutulacak bir şey bulamadım.{unsearched_line}")
+            } else {
+                format!("I found nothing to forget about \"{query}\".{unsearched_line}")
+            };
+            return Ok(json!({"message":message,"matches":[],"deleted":0,"route":shown_route}));
+        }
+        let mut lines: Vec<String> = matches
+            .iter()
+            .map(|(name, hit)| {
+                format!(
+                    "{}: {}",
+                    source_name(name, tr),
+                    cut(&hit.body.replace('\n', " "), LINE_CHARS)
+                )
+            })
+            .collect();
+        lines.extend(unsearched.iter().map(|name| {
+            let name = source_name(name, tr);
+            if tr {
+                format!("{name}: aranamadı")
+            } else {
+                format!("{name}: could not be searched")
+            }
+        }));
+        let n = matches.len();
+        let label = match (tr, n) {
+            (true, _) => format!("{n} kaydı unutayım mı?"),
+            (false, 1) => "Forget 1 memory?".to_owned(),
+            (false, _) => format!("Forget {n} memories?"),
+        };
+        let ask = Ask {
+            label,
+            details: lines.join("\n"),
+        };
+        if !approve.approve(&ask).await? {
+            note("declined");
+            let message = format!("{declined}{unsearched_line}");
+            return Ok(json!({"message":message,"matches":shown,"deleted":0,"route":shown_route}));
+        }
+        // Per source, in the card's order: deleted, already gone, failed.
+        let mut tally: Vec<(String, [usize; 3])> = Vec::new();
+        for (name, hit) in &matches {
+            let at = match tally.iter().position(|(n, _)| n == name) {
+                Some(at) => at,
+                None => {
+                    tally.push((name.clone(), [0; 3]));
+                    tally.len() - 1
+                }
+            };
+            let outcome = match self.sources.remove(&local, &hit.id).await {
+                Ok(true) => 0,
+                Ok(false) => 1,
+                Err(_) => 2,
+            };
+            tally[at].1[outcome] += 1;
+        }
+        let words_for: [&str; 3] = if tr {
+            ["silindi", "zaten yoktu", "silinemedi"]
+        } else {
+            ["deleted", "already gone", "could not be deleted"]
+        };
+        let deleted: usize = tally.iter().map(|(_, t)| t[0]).sum();
+        let whole = tally.iter().all(|(_, t)| t[2] == 0) && unsearched.is_empty();
+        let mut message = (if whole {
+            if tr {
+                "Unuttum."
+            } else {
+                "Forgotten."
+            }
+        } else if tr {
+            "Hepsi unutulamadı."
+        } else {
+            "Not everything was forgotten."
+        })
+        .to_owned();
+        for (name, counts) in &tally {
+            let parts: Vec<String> = counts
+                .iter()
+                .zip(words_for)
+                .filter(|(count, _)| **count > 0)
+                .map(|(count, word)| format!("{count} {word}"))
+                .collect();
+            message.push_str(&format!(
+                " {}: {}.",
+                source_name(name, tr),
+                parts.join(", ")
+            ));
+        }
+        message.push_str(&unsearched_line);
+        note(&format!("{deleted} of {n} deleted"));
+        Ok(json!({"message":message,"matches":shown,"deleted":deleted,"route":shown_route}))
+    }
+
     /// Route a memory read and carry it out. Words that decide no read keep
     /// the entry point's hint, or ask every source, as recall did before.
     pub(crate) async fn handle_memory(
@@ -84,6 +412,9 @@ impl Runtime {
         classifier: &dyn Classifier,
     ) -> Result<Value> {
         let (route, by) = match decide(said, &ctx, classifier).await {
+            Some((route, by)) if route.op == Op::Refuse => {
+                return Ok(self.refuse_memory(&route, by));
+            }
             Some((route, by)) if route.op == Op::Read => (Some(route), by),
             // A write, forget or refusal is not carried out here yet; the
             // recall tool still reads, and the trace keeps who decided.
@@ -169,6 +500,21 @@ impl Runtime {
         Ok(json!({"matches":matches,"route":shown}))
     }
 
+    /// Words said to a save tool: a forget ("Forget X") goes to the forget
+    /// flow and its card; anything else is saved as `save_memory` saves it.
+    pub(crate) async fn save_or_forget(
+        &self,
+        said: &str,
+        ctx: Context<'_>,
+        default: By,
+        approve: &dyn Approve,
+    ) -> Result<Value> {
+        if forget_words(said) {
+            return self.forget_said(said, default, approve).await;
+        }
+        self.save_memory(said, ctx, default, None).await
+    }
+
     /// Route words an entry point knows are a save, and carry it out.
     pub(crate) async fn save_memory(
         &self,
@@ -178,6 +524,9 @@ impl Runtime {
         last: Option<&str>,
     ) -> Result<Value> {
         let (route, by) = save_route(said, &ctx, default);
+        if route.op == Op::Refuse {
+            return Ok(self.refuse_memory(&route, by));
+        }
         self.write_memory(&route, by, said, last).await
     }
 
@@ -232,21 +581,35 @@ impl Runtime {
                 Ok(id) => (id, None),
                 // The fallback is the local store itself, never a configured
                 // write source, which may be the one that failed.
-                Err(_) => (local.save(text).await?, Some(self.sources.access(name))),
+                Err(e) => {
+                    let miss = match self.sources.access(name) {
+                        None => Miss::Off,
+                        Some(Access::ReadOnly) => Miss::ReadOnly,
+                        // A write that timed out may still land: it may
+                        // now be kept in both places (R03 review L1).
+                        Some(_) if maybe_landed(&e) => Miss::Late,
+                        Some(_) => Miss::Down,
+                    };
+                    (local.save(text).await?, Some(miss))
+                }
             }
         };
         let (en, dative) = shown(route.owner);
         let message = match failed {
-            Some(None) if tr => format!("{en} kapalı, bu cihaza kaydettim."),
-            Some(None) => format!("{en} is off, so I kept it on this device."),
-            Some(Some(Access::ReadOnly)) if tr => {
-                format!("{dative} yazamadım, bu cihaza kaydettim.")
-            }
-            Some(Some(Access::ReadOnly)) => {
+            Some(Miss::Off) if tr => format!("{en} kapalı, bu cihaza kaydettim."),
+            Some(Miss::Off) => format!("{en} is off, so I kept it on this device."),
+            Some(Miss::ReadOnly) if tr => format!("{dative} yazamadım, bu cihaza kaydettim."),
+            Some(Miss::ReadOnly) => {
                 format!("I could not write to {en}, so I kept it on this device.")
             }
-            Some(_) if tr => format!("{dative} ulaşamadım, bu cihaza kaydettim."),
-            Some(_) => format!("{en} was unreachable, so I kept it on this device."),
+            Some(Miss::Late) if tr => format!(
+                "{en} zamanında cevap vermedi, bu cihaza da kaydettim; şimdi ikisinde birden olabilir."
+            ),
+            Some(Miss::Late) => format!(
+                "{en} did not answer in time, so I kept it on this device too; it may now be in both."
+            ),
+            Some(Miss::Down) if tr => format!("{dative} ulaşamadım, bu cihaza kaydettim."),
+            Some(Miss::Down) => format!("{en} was unreachable, so I kept it on this device."),
             None if back && tr => format!("Son sonucu kaydettim: {}", cut(text, 120)),
             None if back => format!("I saved the last result: {}", cut(text, 120)),
             None if route.owner == Owner::Local => {

@@ -71,27 +71,62 @@ pub(crate) fn memory_command(goal: &str) -> Option<(bool, &str)> {
     crate::memory::route::command(goal)
 }
 
-/// What the run path does with memory words. A read is the router's; a
-/// save keeps the old "remember …" command until writes are routed too.
+/// What the run path does with memory words. A read, a forget and a
+/// refusal are the router's; a save keeps the old "remember …" command.
 pub(crate) enum MemoryCall<'a> {
     Read(crate::memory::route::Route, &'static str),
     Save(&'a str),
+    /// Shown on the job's own review card before anything is deleted.
+    Forget(crate::memory::route::Route, &'static str),
+    Refuse(crate::memory::route::Route, &'static str),
 }
 
 /// The run path's memory step, by local rules only: no model is asked.
 pub(crate) fn memory_call(goal: &str) -> Option<MemoryCall<'_>> {
-    use crate::memory::route::{clear, rules, Context, Op, Route, Verdict};
+    use crate::memory::route::{clear, fold, policy, rules, Context, Op, Owner, Route, Verdict};
+    // Project knowledge named by its name, not by "this project": a typed
+    // file task in the project ("Bu projede README'yi yaz") stays a task.
+    static KNOWLEDGE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:glossary|lesson|bundle|okf|knowledge|we decided|karar)").unwrap()
+    });
     // A memory tool is already asked for memory; a typed request or task is
     // not, so it needs words that clearly ask memory (a memory verb, or a
     // source named as the place to look) before the memory slot takes it.
-    if let Verdict::Memory(route, rule) = rules(goal, &Context::default()) {
-        if route.op == Op::Read && clear(goal) {
-            return Some(MemoryCall::Read(route, rule));
+    match rules(goal, &Context::default()) {
+        // "Remember to mute notifications" is a task, not a fact to keep.
+        Verdict::NotMemory => return None,
+        Verdict::Memory(route, rule) => {
+            let route = policy(route);
+            match route.op {
+                Op::Read if clear(goal) => return Some(MemoryCall::Read(route, rule)),
+                // Nothing is deleted before the card, so a delete is safe to take.
+                Op::Delete => return Some(MemoryCall::Forget(route, rule)),
+                Op::Refuse
+                    if clear(goal)
+                        || route.owner == Owner::Notes
+                        || KNOWLEDGE.is_match(&fold(goal)) =>
+                {
+                    return Some(MemoryCall::Refuse(route, rule))
+                }
+                _ => {}
+            }
         }
+        Verdict::Unsure => {}
     }
     match memory_command(goal)? {
         (true, text) => Some(MemoryCall::Save(text)),
         (false, _) => Some(MemoryCall::Read(Route::everywhere(goal), "recall command")),
+    }
+}
+
+/// The job's own review as the memory forget's approver.
+struct JobReview<'r, 'a>(&'r Run<'a>);
+impl crate::sources::Approve for JobReview<'_, '_> {
+    fn approve<'b>(
+        &'b self,
+        ask: &'b crate::sources::Ask,
+    ) -> futures_util::future::BoxFuture<'b, Result<bool>> {
+        Box::pin(async move { Ok(self.0.approve_once(ask).await) })
     }
 }
 
@@ -2613,6 +2648,23 @@ impl Run<'_> {
         ensure!(approved, "Action cancelled");
         self.ready().await
     }
+    /// One card on this job's own review, for an outside action that cannot
+    /// be undone. A decline, a timeout or a stop is a no.
+    async fn approve_once(&self, ask: &crate::sources::Ask) -> bool {
+        let card = Review {
+            nonce: Uuid::new_v4().to_string(),
+            req_id: self.id.clone(),
+            label: short(&ask.label, 160),
+            context: short(&ask.details, 360),
+            reason: "This cannot be undone".into(),
+            details: short(&ask.details, 2000),
+            probability: 1.0,
+            rect: Rect::default(),
+            expires: (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
+                + REVIEW_TTL as i64 * 1000,
+        };
+        self.review(card).await.is_ok()
+    }
     async fn process(
         &mut self,
         c: &Session<'_>,
@@ -2639,6 +2691,24 @@ impl Run<'_> {
                     found.remove("route");
                 }
                 return Ok(found);
+            }
+            Some(MemoryCall::Forget(route, rule)) => {
+                let by = crate::memory::route::By::Rule(rule);
+                let mut done = engine
+                    .forget_route(&route, by, goal, &JobReview(self))
+                    .await?;
+                if let Some(done) = done.as_object_mut() {
+                    done.remove("route");
+                }
+                return Ok(done);
+            }
+            Some(MemoryCall::Refuse(route, rule)) => {
+                let by = crate::memory::route::By::Rule(rule);
+                let mut refused = engine.refuse_memory(&route, by);
+                if let Some(refused) = refused.as_object_mut() {
+                    refused.remove("route");
+                }
+                return Ok(refused);
             }
             Some(MemoryCall::Save(_)) => {
                 use crate::memory::route::{By, Context};

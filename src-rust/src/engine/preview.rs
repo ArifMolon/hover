@@ -105,6 +105,8 @@ pub fn preview(request: &str, context: Context) -> Preview {
     match memory_call(goal) {
         Some(MemoryCall::Read(route, _)) => return fixed("memory.recall", route.payload),
         Some(MemoryCall::Save(text)) => return fixed("memory.save", text),
+        Some(MemoryCall::Forget(route, _)) => return fixed("memory.forget", route.payload),
+        Some(MemoryCall::Refuse(route, _)) => return fixed("memory.refuse", route.payload),
         None => {}
     }
     if let Some(text) = caption_command(goal) {

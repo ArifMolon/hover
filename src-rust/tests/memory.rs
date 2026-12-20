@@ -600,9 +600,21 @@ async fn honcho_hits_carry_its_name_and_source_honcho_asks_only_honcho() {
             "Arif reviews in Turkish"
         ]
     );
-    let asked = *requests.lock().unwrap();
+
+    // Forget first reads the conclusion back (R03 review L5): only the
+    // configured peer's own conclusion is deleted, in two requests.
+    let (mut rt, _dir) = runtime();
+    let mine =
+        r#"{"id":"c_1-A","content":"Arif drinks tea","observer_id":"arif","observed_id":"arif"}"#;
+    let (url, requests) = fake_honcho(mine).await;
+    rt.sources.add(honcho(&url)).unwrap();
     rt.forget_memory(&json!("honcho:c_1-A")).await.unwrap();
-    assert_eq!(*requests.lock().unwrap(), asked + 1);
+    assert_eq!(*requests.lock().unwrap(), 2);
+    let (mut rt, _dir) = runtime();
+    let (url, requests) = fake_honcho(CONCLUSIONS).await;
+    rt.sources.add(honcho(&url)).unwrap();
+    assert!(rt.forget_memory(&json!("honcho:c_1-A")).await.is_err());
+    assert_eq!(*requests.lock().unwrap(), 1);
 }
 
 #[tokio::test]

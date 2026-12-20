@@ -1246,8 +1246,12 @@ async fn every_failing_owner_falls_back_to_the_local_store_itself() {
     let started = std::time::Instant::now();
     let reply = spoken_save(&rt, json!({"fact":"I like tables over bullet lists."})).await;
     assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    // A write that timed out may still land: the reply says both may keep it.
     let message = reply["message"].as_str().unwrap();
-    assert!(message.contains("Honcho was unreachable"), "{message}");
+    assert!(
+        message.contains("Honcho did not answer in time") && message.contains("in both"),
+        "{message}"
+    );
     let reply = spoken_save(
         &rt,
         json!({"fact":"The rate limit was 60 per minute","kind":"note"}),
@@ -1293,4 +1297,303 @@ async fn a_local_save_ignores_a_configured_write_source() {
     assert_eq!(reply["message"], "Saved.");
     assert!(team.saved.lock().unwrap().is_empty());
     assert_eq!(local_facts(&rt), ["The gate code is blue"]);
+}
+
+// --- Forget (ticket 07) ---
+
+/// A read-write source holding facts; its search answers every fact, as a
+/// semantic search gives its nearest ones whatever they say.
+struct Shelf {
+    name: &'static str,
+    facts: Mutex<Vec<(&'static str, &'static str)>>,
+    search_down: bool,
+    delete_down: bool,
+}
+#[async_trait]
+impl MemorySource for Shelf {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn access(&self) -> Access {
+        Access::ReadWrite
+    }
+    async fn recall(&self, _: &str) -> Result<Vec<Hit>> {
+        anyhow::ensure!(!self.search_down, "connection refused");
+        Ok(self
+            .facts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, body)| Hit {
+                id: json!(id),
+                body: (*body).into(),
+                at: "2026-12-01T00:00:00Z".into(),
+                score: 1.0,
+                read_only: false,
+            })
+            .collect())
+    }
+    async fn save(&self, _: &str) -> Result<Value> {
+        anyhow::bail!("not in this test")
+    }
+    async fn forget(&self, id: &Value) -> Result<bool> {
+        anyhow::ensure!(!self.delete_down, "connection refused");
+        let mut facts = self.facts.lock().unwrap();
+        let before = facts.len();
+        facts.retain(|(own, _)| json!(own) != *id);
+        Ok(facts.len() < before)
+    }
+}
+impl Shelf {
+    fn bodies(&self) -> Vec<&'static str> {
+        self.facts.lock().unwrap().iter().map(|f| f.1).collect()
+    }
+}
+const SECRET: &str = "sk-live-abcdefghijklmnopqrstuvwxyz123456";
+fn honcho_shelf(rt: &mut Runtime, facts: &[(&'static str, &'static str)]) -> Arc<Shelf> {
+    let shelf = Arc::new(Shelf {
+        name: "honcho",
+        facts: Mutex::new(facts.to_vec()),
+        search_down: false,
+        delete_down: false,
+    });
+    rt.sources.add(shelf.clone()).unwrap();
+    shelf
+}
+/// Local facts about the old API key and lunch, and Honcho's two.
+fn forget_scene(rt: &mut Runtime) -> Arc<Shelf> {
+    rt.store
+        .save("The old API key lives in 1Password", &[])
+        .unwrap();
+    rt.store.save("Lunch is at noon", &[]).unwrap();
+    honcho_shelf(
+        rt,
+        &[
+            ("c_1", "Old API key was rotated in March"),
+            ("c_2", "Prefers tea"),
+        ],
+    )
+}
+
+/// Waits for the confirmation card and answers it; `None` when no card
+/// opens within a second.
+async fn answer(rt: &Runtime, allow: bool) -> Option<reflexdesk::model::Review> {
+    let card = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        loop {
+            if let Some(card) = rt.card() {
+                break card;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .ok()?;
+    rt.respond(&card.nonce, allow).unwrap();
+    Some(card)
+}
+async fn spoken(rt: &Runtime, tool: &str, args: Value, allow: bool) -> (Value, Option<String>) {
+    let (out, card) = tokio::join!(
+        reflexdesk::tools::client_tool(rt, tool, args),
+        answer(rt, allow)
+    );
+    (out.unwrap(), card.map(|c| c.details))
+}
+/// A typed request. Declining the job's own review card ends the job, as
+/// for any desktop step: the reply is then the stop, and nothing is done.
+async fn typed(rt: &Runtime, said: &str, allow: bool) -> (Value, Option<String>) {
+    let (out, card) = tokio::join!(
+        rt.run("f1".into(), said.into(), Origin::Local),
+        answer(rt, allow)
+    );
+    let out = match out {
+        Ok(out) => out,
+        Err(e) if !allow => json!({ "message": format!("Nothing was deleted: {e}") }),
+        Err(e) => panic!("{e}"),
+    };
+    (out, card.map(|c| c.details))
+}
+
+/// Story 18 and 20: every match from both sources is on the card with its
+/// source, and after yes every listed match is gone; a fact the words do not
+/// name stays, though Honcho's search answered it. Spoken, typed, and said
+/// to the save tool alike.
+#[tokio::test]
+async fn forget_card_lists_both_sources_and_deletes_after_yes() {
+    let said = "Forget the fact about the old API key.";
+    for entry in ["save_memory", "typed"] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = forget_scene(&mut rt);
+        let (reply, card) = match entry {
+            "save_memory" => spoken(&rt, entry, json!({ "fact": said }), true).await,
+            _ => typed(&rt, said, true).await,
+        };
+        let card = card.unwrap_or_else(|| panic!("{entry}: no card"));
+        assert!(
+            card.contains("This device: The old API key lives in 1Password"),
+            "{entry}: {card}"
+        );
+        assert!(
+            card.contains("Honcho: Old API key was rotated in March"),
+            "{entry}: {card}"
+        );
+        assert!(
+            !card.contains("Prefers tea") && !card.contains("Lunch"),
+            "{entry}: {card}"
+        );
+        assert_eq!(local_facts(&rt), ["Lunch is at noon"], "{entry}");
+        assert_eq!(honcho.bodies(), ["Prefers tea"], "{entry}");
+        let message = reply["message"].as_str().unwrap();
+        assert!(
+            message.contains("This device: 1 deleted"),
+            "{entry}: {message}"
+        );
+        assert!(message.contains("Honcho: 1 deleted"), "{entry}: {message}");
+        if entry == "typed" {
+            assert_eq!(reply["route"], "memory.forget");
+        } else {
+            assert!(reply.get("route").is_none(), "{entry}");
+        }
+    }
+    // Turkish words get a Turkish card and reply; "anahtarıyla" finds
+    // "anahtarı".
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    rt.store
+        .save("Eski API anahtarı 1Password'de", &[])
+        .unwrap();
+    honcho_shelf(&mut rt, &[("c_1", "Eski API anahtarı martta değişti")]);
+    let said = "Eski API anahtarıyla ilgili bilgiyi unut.";
+    let (reply, card) = spoken(&rt, "save_memory", json!({ "fact": said }), true).await;
+    let card = card.unwrap();
+    assert!(card.contains("Bu cihaz: Eski API anahtarı"), "{card}");
+    assert!(card.contains("Honcho: Eski API anahtarı"), "{card}");
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("Bu cihaz: 1 silindi"), "{message}");
+}
+
+/// Story 19 and 23: declining deletes nothing, from either source; a
+/// saved workflow's delete (row 51) asks first, then says it is not
+/// supported yet.
+#[tokio::test]
+async fn forget_declined_deletes_nothing() {
+    let said = "Forget the fact about the old API key.";
+    for entry in ["save_memory", "typed"] {
+        let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+        let honcho = forget_scene(&mut rt);
+        let (reply, card) = match entry {
+            "typed" => typed(&rt, said, false).await,
+            _ => spoken(&rt, entry, json!({ "fact": said }), false).await,
+        };
+        assert!(card.is_some(), "{entry}");
+        assert_eq!(local_facts(&rt).len(), 2, "{entry}");
+        assert_eq!(honcho.bodies().len(), 2, "{entry}");
+        assert!(
+            reply["message"]
+                .as_str()
+                .unwrap()
+                .contains("Nothing was deleted"),
+            "{entry}: {reply}"
+        );
+    }
+    let said = "Delete the workflow named \"old report\".";
+    for allow in [true, false] {
+        let (rt, _events, _dir) = runtime_with(Prefs::default());
+        let (reply, card) = typed(&rt, said, allow).await;
+        assert!(card.unwrap().contains("old report"));
+        let route = reflexdesk::engine::preview::preview(said, Default::default()).route;
+        assert_eq!(route, "memory.forget");
+        if allow {
+            assert_eq!(reply["route"], "memory.forget");
+        }
+        let message = reply["message"].as_str().unwrap();
+        let want = if allow {
+            "not supported yet"
+        } else {
+            "Nothing was deleted"
+        };
+        assert!(message.contains(want), "{allow}: {message}");
+    }
+}
+
+/// R06 review L2: a bare "forget" in a request that is not about memory
+/// never deletes: typed or spoken to the save tool, it is not a forget.
+#[tokio::test]
+async fn a_bare_forget_in_another_request_never_deletes() {
+    let said = "Forget it, just close the window.";
+    assert!(matches!(
+        rules(said, &Context::default()),
+        Verdict::NotMemory
+    ));
+    let route = reflexdesk::engine::preview::preview(said, Default::default()).route;
+    assert!(!route.starts_with("memory."), "{route}");
+    // Said to the forget tool, nothing matches: see `tools.rs`,
+    // `forget_memory_is_native_and_deletes_only_after_the_card`.
+}
+
+/// Story 20: a source that cannot delete, or cannot be searched, is named
+/// on the card or in the reply; the other source's matches still go.
+#[tokio::test]
+async fn forget_reports_partial_failure() {
+    let said = "Forget the fact about the old API key.";
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    rt.store
+        .save("The old API key lives in 1Password", &[])
+        .unwrap();
+    let honcho = Arc::new(Shelf {
+        name: "honcho",
+        facts: Mutex::new(vec![("c_1", "Old API key was rotated in March")]),
+        search_down: false,
+        delete_down: true,
+    });
+    rt.sources.add(honcho.clone()).unwrap();
+    let (reply, _) = spoken(&rt, "save_memory", json!({ "fact": said }), true).await;
+    assert!(local_facts(&rt).is_empty());
+    assert_eq!(honcho.bodies().len(), 1);
+    let message = reply["message"].as_str().unwrap();
+    assert!(message.contains("This device: 1 deleted"), "{message}");
+    assert!(
+        message.contains("Honcho: 1 could not be deleted"),
+        "{message}"
+    );
+
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    rt.store
+        .save("The old API key lives in 1Password", &[])
+        .unwrap();
+    rt.sources
+        .add(Arc::new(Shelf {
+            name: "honcho",
+            facts: Mutex::new(vec![]),
+            search_down: true,
+            delete_down: false,
+        }))
+        .unwrap();
+    let (reply, card) = spoken(&rt, "save_memory", json!({ "fact": said }), true).await;
+    let card = card.unwrap();
+    assert!(card.contains("Honcho: could not be searched"), "{card}");
+    assert!(local_facts(&rt).is_empty());
+    let message = reply["message"].as_str().unwrap();
+    assert!(
+        message.contains("Honcho could not be searched"),
+        "{message}"
+    );
+}
+
+/// Story 21: a Honcho fact that holds a secret is found, shown masked on
+/// the card and in the reply, and deleted after yes.
+#[tokio::test]
+async fn forget_finds_a_secret_bearing_honcho_fact_masked() {
+    let (mut rt, _events, _dir) = runtime_with(Prefs::default());
+    let body: &'static str = Box::leak(format!("Old API key: {SECRET}").into_boxed_str());
+    let honcho = honcho_shelf(&mut rt, &[("c_7", body), ("c_2", "Prefers tea")]);
+    let said = "Forget the fact about the old API key.";
+    let (reply, card) = spoken(&rt, "save_memory", json!({ "fact": said }), true).await;
+    let card = card.unwrap_or_else(|| panic!("{reply}"));
+    // The masker hides "API key: …" whole; the fact is still found by it.
+    assert!(card.contains("Honcho: Old [private]"), "{card}");
+    assert!(
+        !card.contains(SECRET) && !card.contains("sk-live"),
+        "{card}"
+    );
+    assert!(!reply.to_string().contains("sk-live"), "{reply}");
+    assert_eq!(honcho.bodies(), ["Prefers tea"]);
 }
