@@ -3,7 +3,7 @@ use anyhow::{ensure, Result};
 use async_trait::async_trait;
 use reflexdesk::{
     engine::{Network, Runtime},
-    memory::{Access, Hit, MemorySource},
+    memory::{bound::Config, obsidian::Notes, Access, Hit, MemorySource},
     platform::{DesktopDriver, Native},
     settings::{Keys, Prefs},
 };
@@ -399,4 +399,34 @@ async fn the_recall_tool_passes_its_source_on() {
         .await
         .unwrap_err();
     assert_eq!(error.to_string(), "Unsupported tool option");
+}
+
+#[tokio::test]
+async fn the_recall_tool_asks_only_obsidian_notes_by_name() {
+    let (mut rt, _dir) = runtime();
+    rt.memory(true, "local walls are indigo").await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("brain/.obsidian")).unwrap();
+    std::fs::write(root.path().join("brain/Walls.md"), "Paint them.\n").unwrap();
+    let notes = Arc::new(Notes::new(Config {
+        folders: vec![root.path().to_owned()],
+        ..Config::default()
+    }));
+    notes.refresh();
+    let team = Fake::new("team", Access::ReadWrite, &[("b", "team walls")]);
+    rt.sources.add(notes).unwrap();
+    rt.sources.add(team.clone()).unwrap();
+
+    let args = json!({"query":"walls","source":"notes"});
+    let reply = reflexdesk::tools::client_tool(&rt, "recall_memory", args)
+        .await
+        .unwrap();
+    assert_eq!(
+        bodies(&reply),
+        [format!(
+            "Vault brain: Walls\nFile: {}",
+            root.path().join("brain/Walls.md").display()
+        )]
+    );
+    assert!(team.calls().is_empty());
 }
