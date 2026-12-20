@@ -186,7 +186,7 @@ type Ready = Result<(Vec<Value>, mpsc::UnboundedSender<Job>)>;
 fn run(entry: Entry, limits: Limits) -> std::sync::mpsc::Receiver<Ready> {
     let (ready, out) = std::sync::mpsc::channel::<Ready>();
     let thread = std::thread::Builder::new()
-        .name(format!("mcp {}", entry.name))
+        .name("mcp server".into())
         .spawn({
             let ready = ready.clone();
             move || {
@@ -854,6 +854,12 @@ mod tests {
             quick(),
         );
         assert_eq!(s.tools().count(), 0);
+    }
+
+    #[test]
+    fn any_server_name_in_the_file_is_safe() {
+        let s = sources(&fixture("odd\u{0}name", &[]), quick());
+        assert!(s.has("odd_name_plain"));
     }
 
     #[test]
