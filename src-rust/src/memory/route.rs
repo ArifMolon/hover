@@ -313,7 +313,7 @@ static WRITE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static READ: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"\b(?:ara|bak|search|find|look up|read|list\w*|show|özetle|göster|getir|run|çaliştir|tell me|summari[sz]e)\b",
+        r"\b(?:ara|bak|search|find|look up|read|list\w*|show|özetle|göster|getir|tell me|summari[sz]e)\b",
     )
 });
 static QUESTION: LazyLock<Regex> = LazyLock::new(|| {
@@ -322,6 +322,13 @@ static QUESTION: LazyLock<Regex> = LazyLock::new(|| {
         r"\bm(?:i|u|ü)(?:yim|sin|siniz|yiz|dir|ydi)?\b|",
         r"\b(?:ne|neydi|nedir|neler|hangi\w*|nasil|nerede|nereye|kaç|kim)\b"
     ))
+});
+/// "Run" reads only a saved workflow; anywhere else it is work to do.
+static RUN: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:run|çaliştir\w*)\b"));
+/// Files and folders are the file tools' work, not project knowledge or
+/// Sohi's history.
+static FILES: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"\b(?:files?|dosya\w*|folders?|klasör\w*|director(?:y|ies)|dizin\w*|repos?|repositor(?:y|ies))\b")
 });
 /// A request that starts by opening an app is desktop work, whatever it
 /// then reads ("Open Notes and …").
@@ -362,7 +369,12 @@ fn named_owner(folded: &str, ctx: &Context) -> Option<(Owner, &'static str)> {
 fn op(folded: &str, owner: Owner, rule: &str) -> Option<Op> {
     if WRITE.is_match(folded) || FOLDER.is_match(folded) {
         Some(Op::Write)
-    } else if READ.is_match(folded) || QUESTION.is_match(folded) {
+    } else if matches!(owner, Owner::Knowledge | Owner::Local) && FILES.is_match(folded) {
+        None
+    } else if READ.is_match(folded)
+        || QUESTION.is_match(folded)
+        || owner == Owner::Local && RUN.is_match(folded)
+    {
         Some(Op::Read)
     } else if owner == Owner::Honcho && rule == "preference" {
         Some(Op::Write)

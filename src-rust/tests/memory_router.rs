@@ -164,6 +164,10 @@ async fn requests_that_are_not_memory_are_left_to_their_own_tools() {
         "Open Safari and search for flights",
         "Open Notes and start a new note titled Packing List with socks, charger and passport.",
         "Turn the volume down a bit",
+        "Run the tests in this project",
+        "List the files in this project",
+        "Bu projedeki dosyaları listele.",
+        "Find the workflow file in this repo and open it",
     ] {
         assert!(route(said, &never).await.is_none(), "{said}");
     }
