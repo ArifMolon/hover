@@ -27,8 +27,9 @@ pub struct SourceTool {
     /// number or boolean. `enum`, `maxLength`, `minimum` and `maximum` are
     /// checked; `required` lists the fields a call must give. A property
     /// with `"x-id": true` holds an id or selector the source made: the
-    /// private-input check skips it, because a UUID can look like a card
-    /// number. The adapter checks its characters itself.
+    /// private-input check skips its secret patterns, because a UUID can
+    /// look like a card number, but still refuses the user's saved
+    /// secrets. The adapter checks its characters itself.
     pub schema: Value,
     /// Its action cannot be undone, so every call asks for approval first.
     pub irreversible: bool,
@@ -47,8 +48,9 @@ pub trait Source: Send + Sync {
     fn name(&self) -> &str;
     fn tools(&self) -> &[SourceTool];
     /// Result keys whose values are ids the source made. Such a value is
-    /// kept as is when it is a plain id (letters, digits, `:_.-`), so a
-    /// UUID that looks like a card number is not masked.
+    /// kept as is when it is a plain id (letters, digits, `:_.-`) with no
+    /// saved secret in it, so a UUID that looks like a card number is not
+    /// masked.
     fn id_keys(&self) -> &[&'static str] {
         &[]
     }
@@ -144,8 +146,11 @@ impl Sources {
             .flat_map(|obj| obj.iter())
             .filter_map(|(key, v)| Some((key, v.as_str()?)))
             .partition(|(key, _)| tool.schema["properties"][key.as_str()]["x-id"] == true);
+        // An id skips only the secret patterns (a UUID can look like a card
+        // number). The user's saved secrets are refused everywhere.
         ensure!(
-            !text.iter().any(|(_, s)| redactor.secret(s)),
+            !text.iter().any(|(_, s)| redactor.secret(s))
+                && !ids.iter().any(|(_, s)| redactor.known_secret(s)),
             "Private input blocked"
         );
         if tool.irreversible {
@@ -268,7 +273,9 @@ fn untrusted(mut value: Value, redactor: &Redactor, ids: &[&str]) -> Value {
             Value::Object(map) => {
                 map.retain(|key, _| r.display(key) == *key && !guard::injected(key));
                 for (key, v) in map.iter_mut() {
-                    let id = ids.contains(&key.as_str()) && v.as_str().is_some_and(plain_id);
+                    let id = ids.contains(&key.as_str())
+                        && v.as_str()
+                            .is_some_and(|s| plain_id(s) && !r.known_secret(s));
                     if !id {
                         clean(v, r, ids);
                     }
@@ -582,5 +589,34 @@ mod tests {
             &approver,
         ));
         assert_eq!(err.unwrap_err().to_string(), "Private input blocked");
+    }
+
+    #[test]
+    fn a_saved_secret_in_an_id_field_is_still_refused_and_masked() {
+        let mask = Redactor::new(vec!["plain-secret-4242".into()]);
+        let id = "orca_session_id:plain-secret-4242";
+        assert!(plain_id(id));
+        let source = fake(vec![tool("look", false)], json!({"session":id}));
+        let calls = source.calls.clone();
+        let s = Sources::new(vec![source]);
+        let err =
+            block(s.call("look", json!({"text":"hi","session":id}), &mask, &yes())).unwrap_err();
+        assert_eq!(err.to_string(), "Private input blocked");
+        assert!(calls.lock().unwrap().is_empty());
+        // The same id coming back from a source is masked, not kept.
+        let out = untrusted(json!({"session":id}), &mask, &["session"]);
+        assert!(!out["session"]
+            .as_str()
+            .unwrap()
+            .contains("plain-secret-4242"));
+        // A card-like id with no saved secret in it still passes.
+        let out = block(s.call(
+            "look",
+            json!({"text":"hi","session":CARD_LIKE}),
+            &mask,
+            &yes(),
+        ))
+        .unwrap();
+        assert!(out["session"].as_str().unwrap().contains("[private]"));
     }
 }
