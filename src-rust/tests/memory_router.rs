@@ -1847,7 +1847,8 @@ async fn only_a_sure_memory_intent_asks_the_chain() {
 /// that keeps the named source still counts.
 #[tokio::test]
 async fn a_model_cannot_move_words_away_from_the_source_they_name() {
-    let cases: [(&str, fn(&str) -> Answer, fn(&str) -> Answer); 2] = [
+    type Says = fn(&str) -> Answer;
+    let cases: [(&str, Says, Says); 2] = [
         (
             "Knowledge bundle'a şu kararı işle: API v2 kullanıyoruz.",
             |_| Answer::Memory(Owner::Honcho, Op::Write),
