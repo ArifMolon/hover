@@ -34,3 +34,41 @@ test('A saved memory shows its sentence, else "Memory saved"', async () => {
   assert.equal(shown({ saved: true, id: 1 }), 'Memory saved')
   assert.equal(shown({ message: 'What should I save?' }), 'What should I save?')
 })
+
+// The voice receipt names the memory owner from the route event; the run
+// path's trace line names owner, op and who decided.
+test('A memory receipt names the owner, a fallback and a save after the read', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { runInNewContext } = await import('node:vm')
+  const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8')
+  const code = source.slice(source.indexOf('const memoryOwners'), source.indexOf('let memoryRoute'))
+  const safe = (v) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+  const ctx = { safe }
+  runInNewContext(code + '\nthis.memoryReceipt = memoryReceipt; this.memoryNote = memoryNote', ctx)
+  const receipt = (route) => 'Searched Memory' + ctx.memoryReceipt(route)
+  assert.equal(receipt({ owner: 'honcho', op: 'read', by: 'rule' }), 'Searched Memory · Honcho')
+  assert.equal(receipt({ owner: 'all', op: 'read' }), 'Searched Memory · all sources')
+  assert.equal(receipt({ owner: 'honcho', op: 'write', fallback: 'local' }), 'Searched Memory · Honcho, kept on this device')
+  assert.equal(
+    receipt({ owner: 'knowledge', op: 'read', then_save: { owner: 'honcho', op: 'write' } }),
+    'Searched Memory · Project knowledge · saved to Honcho',
+  )
+  assert.equal(
+    receipt({ owner: 'knowledge', then_save: { owner: 'honcho', fallback: 'local' } }),
+    'Searched Memory · Project knowledge · saved to Honcho, kept on this device',
+  )
+  assert.equal(
+    receipt({ owner: 'knowledge', then_save: { owner: 'honcho', saved: false } }),
+    'Searched Memory · Project knowledge',
+  )
+  assert.equal(receipt(null), 'Searched Memory')
+  assert.equal(receipt({ owner: '<b>' }), 'Searched Memory')
+
+  assert.equal(ctx.memoryNote({ memory: [] }), '')
+  assert.equal(ctx.memoryNote(undefined), '')
+  const note = ctx.memoryNote({
+    memory: ['knowledge · read · local rule project knowledge', 'honcho · write · local rule project knowledge'],
+  })
+  assert(note.includes('Memory: knowledge · read · local rule project knowledge; honcho · write'), note)
+  assert(ctx.memoryNote({ memory: ['<img>'] }).includes('&#60;img&#62;'))
+})
