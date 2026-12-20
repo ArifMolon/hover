@@ -1780,7 +1780,9 @@ fn startup(app: &AppHandle) -> Result<()> {
     // A tenant build asks its admin once at start; until then the cache or safe defaults hold.
     let tenant = crate::tenant::Tenant::from_build().map(Arc::new);
     if let Some(tenant) = tenant.clone() {
-        tauri::async_runtime::spawn(async move { tenant.refresh(&settings::http()).await });
+        rt.set_tenant(Some(tenant.current().0));
+        let rt = rt.clone();
+        tauri::async_runtime::spawn(async move { rt.refresh_tenant(&tenant).await });
     }
     let voice = Voice::default();
     let mut hotkey = String::new();
