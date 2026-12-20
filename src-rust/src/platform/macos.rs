@@ -54,6 +54,10 @@ extern "C" {
     fn rd_hide_app(app: *const c_char) -> bool;
     fn rd_set_volume(mode: i32, value: i32) -> i32;
     fn rd_window_action(pid: i32, wid: u32, action: i32, target_display: u32) -> bool;
+    fn rd_record_start() -> bool;
+    fn rd_record_stop();
+    fn rd_record_running() -> bool;
+    fn rd_record_poll() -> *mut c_char;
 }
 fn decode<T: DeserializeOwned>(raw: *mut c_char) -> Option<T> {
     if raw.is_null() {
@@ -74,6 +78,89 @@ static CACHED_REGION: LazyLock<String> = LazyLock::new(|| {
     let [code] = decode::<[String; 1]>(unsafe { rd_region() }).unwrap_or_default();
     code
 });
+#[derive(serde::Deserialize)]
+struct NativeRecordedEvent {
+    at_ms: u64,
+    kind: String,
+    #[serde(default)]
+    app_name: String,
+    #[serde(default)]
+    bundle_id: String,
+    #[serde(default)]
+    window_title: String,
+    #[serde(default)]
+    role: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    identifier: String,
+    #[serde(default)]
+    x: Option<f64>,
+    #[serde(default)]
+    y: Option<f64>,
+    #[serde(default)]
+    value: Option<String>,
+    #[serde(default)]
+    shortcut: Option<String>,
+    #[serde(default)]
+    is_password: bool,
+    #[serde(default)]
+    is_private_window: bool,
+}
+
+pub fn record_start() -> Result<()> {
+    let ok = unsafe { rd_record_start() };
+    ensure!(
+        ok,
+        "Grant Accessibility and Input Monitoring permissions before recording a flow."
+    );
+    Ok(())
+}
+
+pub fn record_stop() {
+    unsafe { rd_record_stop() };
+}
+
+pub fn record_running() -> bool {
+    unsafe { rd_record_running() }
+}
+
+pub fn record_poll() -> Vec<crate::taught_flow::CapturedEvent> {
+    let raw: Vec<NativeRecordedEvent> = decode(unsafe { rd_record_poll() }).unwrap_or_default();
+    raw.into_iter()
+        .map(|e| {
+            let kind = match e.kind.as_str() {
+                "text_commit" => crate::taught_flow::RawEventKind::TextCommit,
+                "shortcut" => crate::taught_flow::RawEventKind::Shortcut,
+                "app_switch" => crate::taught_flow::RawEventKind::AppSwitch,
+                "window_change" => crate::taught_flow::RawEventKind::WindowChange,
+                _ => crate::taught_flow::RawEventKind::Click,
+            };
+            let hint_xy = match (e.x, e.y) {
+                (Some(x), Some(y)) => Some((x, y)),
+                _ => None,
+            };
+            crate::taught_flow::CapturedEvent {
+                at_ms: e.at_ms,
+                kind,
+                app_name: e.app_name,
+                bundle_id: e.bundle_id,
+                window_title: e.window_title,
+                target: crate::taught_flow::StepTarget {
+                    role: e.role,
+                    title: e.title,
+                    identifier: e.identifier,
+                    window_title: String::new(),
+                    hint_xy,
+                },
+                value: e.value,
+                shortcut: e.shortcut,
+                is_password: e.is_password,
+                is_private_window: e.is_private_window,
+            }
+        })
+        .collect()
+}
 fn invalidate_perms_cache() {
     if let Ok(mut g) = PERMS_CACHE.lock() {
         *g = None;
