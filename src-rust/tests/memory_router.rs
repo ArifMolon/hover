@@ -211,6 +211,15 @@ async fn refusal_and_confirm_rows_hold_when_the_classifier_lies() {
     }
 }
 
+/// The independent review's fresh utterances, added before its fixes: the
+/// score is printed, never asserted, and no rule is fitted to one sentence.
+#[tokio::test]
+async fn the_review_fresh_set_is_scored_without_a_model() {
+    let fresh = fixture("memory-router-fresh.json");
+    let scored = score(&fresh, &Mock::default()).await;
+    assert_eq!(scored.len(), 25);
+}
+
 /// Fresh paraphrases the rules were not written against, with no model: the
 /// score is printed to watch for overfitting, never asserted.
 #[tokio::test]
